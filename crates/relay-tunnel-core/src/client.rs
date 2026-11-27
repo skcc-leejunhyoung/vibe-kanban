@@ -119,6 +119,16 @@ async fn proxy_to_local(
     request
         .headers_mut()
         .insert("x-vk-relayed", http::HeaderValue::from_static("1"));
+    // The relay forwards the client's Host, which is the relay's public
+    // hostname. Address the request to the local server instead, so it passes
+    // the local server's Host check (DNS rebinding protection). Preview
+    // requests keep theirs (`{port}.{relay host}`): the local server reads the
+    // dev-server port from it, and accepts that name for its own relay only.
+    if !has_preview_host(request.headers()) {
+        request
+            .headers_mut()
+            .insert(http::header::HOST, local_host_header(local_addr));
+    }
 
     // TODO: fix dev servers
     let local_stream = match TcpStream::connect(local_addr).await {
@@ -187,4 +197,52 @@ fn simple_response(status: StatusCode, body: &'static str) -> Response<Body> {
         .status(status)
         .body(Body::from(body))
         .unwrap_or_else(|_| Response::new(Body::from(body)))
+}
+
+/// `Host` for a request forwarded to the local server: its IP and port, which
+/// the local server always accepts.
+fn local_host_header(local_addr: SocketAddr) -> http::HeaderValue {
+    http::HeaderValue::from_str(&local_addr.to_string())
+        .expect("a socket address is a valid header value")
+}
+
+/// Whether `Host` is a preview name, `{port}.{domain}`, as the relay sends it.
+fn has_preview_host(headers: &http::HeaderMap) -> bool {
+    headers
+        .get(http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|host| host.split_once('.'))
+        .is_some_and(|(label, domain)| {
+            label.parse::<u16>().is_ok() && domain.contains(|c: char| c.is_ascii_alphabetic())
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_preview_hosts_are_kept() {
+        let kept = |host: &str| {
+            let mut headers = http::HeaderMap::new();
+            headers.insert(http::header::HOST, host.parse().unwrap());
+            has_preview_host(&headers)
+        };
+        assert!(kept("3000.relay.example.com"));
+        assert!(!kept("relay.example.com"));
+        assert!(!kept("127.0.0.1:47823"));
+        assert!(!has_preview_host(&http::HeaderMap::new()));
+    }
+
+    #[test]
+    fn local_host_header_is_the_socket_address() {
+        assert_eq!(
+            local_host_header("127.0.0.1:3001".parse().unwrap()),
+            "127.0.0.1:3001"
+        );
+        assert_eq!(
+            local_host_header("[::1]:3001".parse().unwrap()),
+            "[::1]:3001"
+        );
+    }
 }

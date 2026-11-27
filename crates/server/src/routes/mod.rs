@@ -126,6 +126,12 @@ pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
             deployment,
             host_relay::alias_self_host,
         ))
+        // Outermost: every request (frontend, API, preview dispatch) must name
+        // an allowed Host before anything else looks at it (DNS rebinding
+        // protection). `/api` also checks Origin above.
+        .layer(ValidateRequestHeaderLayer::custom(
+            middleware::validate_host,
+        ))
         .into_make_service()
 }
 
