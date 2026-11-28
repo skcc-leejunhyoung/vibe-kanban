@@ -303,6 +303,91 @@ class PeriodicTests(unittest.TestCase):
         self.assertNotIn('acknowledgedFingerprint', request)
         self.assertEqual(request['boardAcknowledgedAt'], audited_at.isoformat())
 
+    def test_full_checkpoint_uses_exact_readback_for_groups_the_agent_could_not_compare(self):
+        gate, calls, values = self.fixture(prompt=True, entrypoint=['/synthetic/adapter.py'])
+        stamp = self.ap['now']()
+        task = {'id': 'synthetic-task', 'session': 'synthetic-session', 'exec': 'synthetic-execution',
+                'status': 'started', 'at': (stamp - dt.timedelta(minutes=1)).isoformat()}
+        sha = hashlib.sha256(b'## Synthetic board').hexdigest()
+        board = {'sha': sha, 'pr_urls': [], 'body': '## Synthetic board'}
+        self.ap.update(delegation=task, periodic_active=lambda: task, board_snapshot=lambda: board)
+        versions = {key: letter * 64 for key, letter in (('prs', 'b'), ('issues', 'c'), ('hosts', 'd'))}
+        audit = {key: {'version': version, 'facts': []} for key, version in versions.items()}
+        pr_url = 'https://github.com/synthetic/widgets/pull/17'
+        pr_head = 'd' * 40
+        terminal = {'heads': {pr_url: {'headRefOid': pr_head, 'state': 'MERGED'}}}
+        values['schedule']['tracked_reconcile_checkpoint'] = terminal
+        audit['prs']['facts'] = [{'key': 'synthetic/widgets#17', 'aliases': [], 'head': pr_head,
+                                  'githubState': None, 'state': 'closed'}]
+        api = self.ap['api']
+        self.ap['api'] = lambda *a, **kw: {**api(*a, **kw), 'changed': True, 'auditSnapshot': audit,
+                                          'auditReadbackSupported': True, 'checkedAt': stamp.isoformat()}
+        gate(['periodic due'])
+        self.assertIn('auditMismatches', next(value for name, value in calls if name == 'prompt'))
+        path, = Path(self.folder, 'system-one-evidence').glob('full-*.json')
+        plan = json.loads(path.read_text())
+        self.assertEqual(plan['legacyTerminalStates'], {'synthetic/widgets#17': 'MERGED'})
+        result_path = Path(self.folder, 'full-result.json')
+        result = {'status': 'ok', 'errors': [], 'changed': False, 'coverage': plan['coverage'],
+                  'board_snapshot_sha': sha, 'board_findings': [], 'auditReviewed': {},
+                  'auditMismatches': [], 'auditReadback': {'checkedAt': 'untrusted'}}
+        receipt = {'status': 'verified', 'fingerprint': plan['fingerprint'],
+                   'auditVersions': versions, 'checkedAt': stamp.isoformat()}
+
+        def verify(path, body, **kwargs):
+            self.assertEqual(path, '/api/automation/autopilot/reconcile/verify-audit')
+            self.assertEqual(body, {**plan['scope'], 'verifyAuditFingerprint': plan['fingerprint']})
+            calls.append(('readback', body))
+            if race:
+                values['schedule']['tracked_reconcile_checkpoint'] = {
+                    'heads': {pr_url: {'headRefOid': 'e' * 40, 'state': 'MERGED'}}}
+            return response
+
+        self.ap['api'] = verify
+        cases = [
+            ('matching', {}, {}, True, True),
+            ('wrong_group_version', {}, {'auditVersions': {**versions, 'hosts': 'e' * 64}}, True, False),
+            ('stale_observation', {}, {'status': 'stale'}, True, False),
+            ('budget_deferred', {}, {'status': 'deferred'}, True, False),
+            ('agent_observed_conflict', {'auditMismatches': ['issues']}, {}, False, False),
+            ('agent_wrong_version', {'auditReviewed': {'prs': 'e' * 64}}, {}, False, False),
+            ('head_changed_during_readback', {}, {}, True, False),
+            ('different_terminal_state', {}, {}, False, False),
+            ('missing_previous_terminal_proof', {}, {}, False, False),
+        ]
+        with patch.dict(os.environ, VK_SESSION_ID=task['session'], VK_EXECUTION_ID=task['exec']):
+            for name, evidence_changes, response_changes, reread, bound in cases:
+                with self.subTest(name=name):
+                    calls.clear()
+                    response = {**receipt, **response_changes}
+                    race = name == 'head_changed_during_readback'
+                    values['schedule']['tracked_reconcile_checkpoint'] = (
+                        {'heads': {pr_url: {'headRefOid': pr_head, 'state': 'CLOSED'}}}
+                        if name == 'different_terminal_state' else terminal)
+                    result_path.write_text(json.dumps({**result, **evidence_changes}))
+                    checked_plan = {**plan, 'legacyTerminalStates': {}} if name == 'missing_previous_terminal_proof' else plan
+                    self.assertEqual(adapter.checkpoint_full(self.ap, self.config, result_path, checked_plan), 0)
+                    self.assertEqual(sum(name == 'readback' for name, _ in calls), int(reread))
+                    checkpoint_path = calls[-1][1]
+                    evidence = json.loads(Path(checkpoint_path).read_text())
+                    if bound:
+                        bound_path, bound_evidence = checkpoint_path, evidence
+                        self.assertEqual(evidence['acknowledgedFingerprint'], plan['fingerprint'])
+                        self.assertEqual(evidence['auditReadback'], {'checkedAt': stamp.isoformat(), 'versions': versions})
+                    else:
+                        self.assertNotIn('acknowledgedFingerprint', evidence)
+                        self.assertNotIn('auditReadback', evidence)
+
+        os.utime(bound_path, (stamp.timestamp(), stamp.timestamp()))
+        values[bound_path] = bound_evidence
+        for key in ('a', 'b'):
+            values['schedule'][key].update(evidence=bound_path, at=stamp.isoformat())
+        self.ap.update(api=api, now=lambda: stamp + dt.timedelta(minutes=30), periodic_active=lambda: None)
+        calls.clear()
+        self.assertEqual(gate(['periodic due'])[1]['status'], 'handled')
+        request, = [value for name, value in calls if name == 'request']
+        self.assertEqual(request['acknowledgedFingerprint'], plan['fingerprint'])
+
     def test_due_full_audit_gets_worker_evidence_and_never_takes_the_quiet_route(self):
         gate, calls, values = self.fixture(prompt=True, entrypoint=['/synthetic/adapter.py'])
         old_now = self.ap['now']

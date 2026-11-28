@@ -154,7 +154,14 @@ the adapter's `checkpoint-partial` command. It binds the result to the active
 execution and board snapshot before invoking the official checkpoint writer.
 Full reconciliation, including the scheduled audit, can bind the worker version
 with `checkpoint-full` when its verified observations and recorded PR heads and
-GitHub states agree with the worker input. The gate sends a baseline
+GitHub states agree with the worker input. For groups the agent could not
+independently compare, the worker can verify the exact pending snapshot with a
+fresh read of the same PR, issue-link and watched-host sources. This readback
+reuses terminal PR results and leaves reconciliation state untouched. When an
+older cache lacks the distinction between merged and closed, the plan captures
+the last official state for the same PR and head before delegation. An observed
+mismatch, a changed snapshot or an unavailable readback leaves the successful
+checkpoint without a baseline acknowledgement. The gate sends a baseline
 acknowledgement only for a verified fingerprint. Board resolutions use their own
 checkpoint time and still require a matching row version.
 A recovered run can reuse the same checkpoint input after the session history

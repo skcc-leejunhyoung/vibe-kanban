@@ -23,7 +23,7 @@ const scope = {
 };
 const head = 'b'.repeat(40);
 function fixture() {
-  const h = { reads: [], reviews: [], issueCount: 101 };
+  const h = { reads: [], issueLinkReads: [], reviews: [], issueCount: 101 };
   h.collect = () =>
     collectReconciliation({
       scope: h.scope || scope,
@@ -108,6 +108,7 @@ function fixture() {
             ),
           };
         }
+        h.issueLinkReads.push(path);
         return { pull_requests: [] };
       },
       host: async () => ({
@@ -455,6 +456,61 @@ test('a bound checkpoint advances only its stored observation when newer PR and 
   h.now += 1000;
   assert.equal((await poll(new Date(h.now).toISOString(), changed.fingerprint)).changed, false);
   assert.equal(record.baseline.fingerprint, changed.fingerprint);
+});
+
+test('full audit readback verifies the pending version without advancing it or rereading terminal PRs', async () => {
+  const h = fixture();
+  h.now = Date.parse('2002-03-06T00:00:00Z');
+  h.issueCount = 1;
+  h.discovered = [];
+  h.state = 'merged';
+  h.workspaces = [{ id: issueId, sessions: [{ id: 'synthetic-session', queue_hash: 'empty' }] }];
+  const record = {};
+  let persists = 0;
+  const poll = (input, acknowledgedAt) => {
+    h.scope = input;
+    return reconcileAutopilot({
+      scope: input, record, acknowledgedAt, now: () => h.now,
+      collect: (terminalReviews) => {
+        h.terminalReviews = terminalReviews;
+        return h.collect();
+      },
+      persist: async () => { persists++; },
+    });
+  };
+  const initial = await poll({ ...scope, includeAuditSnapshot: true });
+  assert.equal(initial.auditReadbackSupported, true);
+  assert.equal(initial.auditSnapshot.prs.facts[0].githubState, 'MERGED');
+  const before = structuredClone(record);
+  h.now += 1000;
+  h.reads.length = 0;
+  h.issueLinkReads.length = 0;
+  assert.deepEqual(await poll({ ...scope, verifyAuditFingerprint: 'f'.repeat(64) }), { status: 'stale' });
+  assert.deepEqual(h.reads, []);
+
+  const audit = { ...scope, verifyAuditFingerprint: initial.fingerprint };
+  const verified = await poll(audit);
+  assert.equal(verified.status, 'verified');
+  assert.equal(verified.fingerprint, initial.fingerprint);
+  assert.deepEqual(verified.auditVersions, Object.fromEntries(
+    Object.entries(initial.auditSnapshot).map(([key, group]) => [key, group.version])
+  ));
+  assert.equal(verified.githubReads.reusedTerminal, 1);
+  assert.equal(verified.githubReads.metadataBatches, 0);
+  assert.equal(verified.githubReads.reviewPages, 0);
+  assert.deepEqual(h.issueLinkReads, ['/v1/pull_requests?issue_id=30000000-0000-4000-8000-000000000000']);
+
+  h.workspaces[0].sessions[0].queue_hash = 'changed';
+  assert.equal((await poll(audit)).status, 'changed');
+  assert.deepEqual(record, before);
+  assert.equal(persists, 1);
+
+  h.workspaces[0].sessions[0].queue_hash = 'empty';
+  const acknowledgedAt = verified.checkedAt;
+  h.now += 1000;
+  const next = await poll({ ...scope, acknowledgedFingerprint: initial.fingerprint }, acknowledgedAt);
+  assert.equal(next.changed, false);
+  assert.equal(record.baseline.fingerprint, initial.fingerprint);
 });
 
 test('board membership changes retain proven source coverage and only genuine source expansion is full scope', async () => {

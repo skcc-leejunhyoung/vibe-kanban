@@ -236,6 +236,12 @@ export function validateReconciliationScope(scope, repositories) {
   )
     throw new Error('invalid acknowledged fingerprint');
   if (
+    scope.verifyAuditFingerprint !== undefined &&
+    (typeof scope.verifyAuditFingerprint !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(scope.verifyAuditFingerprint))
+  )
+    throw new Error('invalid audit verification fingerprint');
+  if (
     scope.boardAcknowledgedAt !== undefined &&
     (typeof scope.boardAcknowledgedAt !== 'string' ||
       !Number.isFinite(Date.parse(scope.boardAcknowledgedAt)))
@@ -952,6 +958,19 @@ function reconcileBoardReviews(scope, record, snapshot, acknowledged, now) {
   );
 }
 
+function reconciliationAudit(snapshot) {
+  return Object.fromEntries(Object.entries({
+    prs: snapshot.facts.heads.map((pr) => {
+      const merged = snapshot.terminalReviews?.[pr.id]?.merged;
+      const githubState = pr.state === 'open' ? 'OPEN'
+        : merged === true ? 'MERGED' : merged === false ? 'CLOSED' : null;
+      return { ...pr, githubState };
+    }),
+    issues: snapshot.facts.issues,
+    hosts: { hosts: snapshot.facts.hosts, dueResumes: snapshot.dueResumes },
+  }).map(([name, facts]) => [name, { version: sha(facts), facts }]));
+}
+
 // Only an official, later agent checkpoint can acknowledge a changed baseline.
 export async function reconcileAutopilot({
   scope,
@@ -961,9 +980,25 @@ export async function reconcileAutopilot({
   acknowledgedAt,
   now = Date.now,
 }) {
+  const auditFingerprint = scope?.verifyAuditFingerprint;
+  if (auditFingerprint !== undefined && auditFingerprint !== record.pending?.fingerprint)
+    return { status: 'stale' };
   const snapshot = await collect(record.terminalReviews);
   const checked = now();
   const at = new Date(checked).toISOString();
+  if (auditFingerprint !== undefined) {
+    const matching = auditFingerprint === snapshot.fingerprint;
+    return {
+      status: matching ? 'verified' : 'changed',
+      fingerprint: snapshot.fingerprint,
+      checkedAt: at,
+      auditVersions: matching
+        ? Object.fromEntries(Object.entries(reconciliationAudit(snapshot)).map(([name, group]) => [name, group.version]))
+        : undefined,
+      counts: snapshot.counts,
+      githubReads: snapshot.githubReads,
+    };
+  }
   const bound = scope?.acknowledgedFingerprint;
   const pending = record.pending;
   const acknowledged = Date.parse(acknowledgedAt);
@@ -1031,17 +1066,9 @@ export async function reconcileAutopilot({
     githubReads: snapshot.githubReads,
     changes: changed || scope?.includeAuditSnapshot === true
       ? reconciliationChanges(record.baseline, index, snapshot) : undefined,
+    auditReadbackSupported: scope?.includeAuditSnapshot === true ? true : undefined,
     auditSnapshot: (changed || scope?.auditDue === true) && index && scope?.includeAuditSnapshot === true
-      ? Object.fromEntries(Object.entries({
-        prs: snapshot.facts.heads.map((pr) => {
-          const merged = snapshot.terminalReviews?.[pr.id]?.merged;
-          const githubState = pr.state === 'open' ? 'OPEN'
-            : merged === true ? 'MERGED' : merged === false ? 'CLOSED' : null;
-          return { ...pr, githubState };
-        }),
-        issues: snapshot.facts.issues,
-        hosts: { hosts: snapshot.facts.hosts, dueResumes: snapshot.dueResumes },
-      }).map(([name, facts]) => [name, { version: sha(facts), facts }]))
+      ? reconciliationAudit(snapshot)
       : undefined,
   };
 }

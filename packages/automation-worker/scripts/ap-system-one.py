@@ -140,8 +140,9 @@ def registry(ap, config, *, schedule=None):
     return scope
 
 
-def checkpoint_proof(ap):
-    schedule = ap['load'](ap['SCHED'], {})
+def checkpoint_proof(ap, *, schedule=None):
+    if schedule is None:
+        schedule = ap['load'](ap['SCHED'], {})
     checkpoints = [(schedule.get(key, {}), field) for key, field in ap['CHECKPOINTS']]
     if not checkpoints or not all(row.get('status') == 'success' and row.get('by') == ap['CHECKPOINT_BY'] and not row.get('errors') for row, _ in checkpoints):
         return None
@@ -537,6 +538,36 @@ def write_checkpoint(ap, config, prefix, evidence, task):
         ap['periodic_active'] = active
 
 
+def readback_full_audit(ap, plan, scope, checked, versions):
+    report = ap['api']('/api/automation/autopilot/reconcile/verify-audit',
+                       {**scope, 'verifyAuditFingerprint': plan['fingerprint']}, timeout=110)
+    if (not isinstance(report, dict) or report.get('status') != 'verified' or
+            report.get('fingerprint') != plan['fingerprint'] or report.get('auditVersions') != versions or
+            not isinstance(report.get('checkedAt'), str)):
+        return None
+    verified_at = ap['parse'](report['checkedAt'])
+    now = ap['now']()
+    if verified_at and checked <= verified_at <= now < checked + PARTIAL_MAX_AGE:
+        return {'checkedAt': report['checkedAt'], 'versions': versions}
+    return None
+
+
+def legacy_terminal_states(prs, recorded_heads):
+    if not isinstance(recorded_heads, dict):
+        return {}
+    records = {pr_key(url): record for url, record in recorded_heads.items() if isinstance(record, dict)}
+    states = {}
+    for pr in prs:
+        if pr.get('state') != 'closed' or pr.get('githubState') is not None:
+            continue
+        matching = {record.get('state') for ref in (pr['key'], *pr['aliases'])
+                    if (record := records.get(ref)) and isinstance(record.get('headRefOid'), str) and
+                    record['headRefOid'].lower() == pr['head'] and isinstance(record.get('state'), str)}
+        if matching == {'CLOSED'} or matching == {'MERGED'}:
+            states[pr['key']] = matching.pop()
+    return states
+
+
 def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
     task = verify_checkpoint_execution(ap, plan) if plan is not None else None
     active = task if task is not None else ap['periodic_active']()
@@ -552,7 +583,7 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
     if board['sha'] != result.get('board_snapshot_sha'):
         raise ValueError('전체 대조 중 게시 보드 버전이 바뀜')
     evidence = {key: value for key, value in result.items()
-                if key not in ('fingerprint', 'acknowledgedFingerprint', 'boardVersions')}
+                if key not in ('fingerprint', 'acknowledgedFingerprint', 'boardVersions', 'auditReadback')}
     evidence['boardVersions'] = board_versions(board)
     if board_only:
         if plan is None or plan.get('factsUnchanged') is not True:
@@ -570,23 +601,38 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
         if recorded_prs_match:
             for url, record in recorded_heads.items():
                 pr = observed.get(pr_key(url), {})
-                # An older worker can prove OPEN but didn't distinguish CLOSED from MERGED.
                 state = pr.get('githubState', 'OPEN' if pr.get('state') == 'open' else None)
+                if state is None and pr.get('state') == 'closed':
+                    state = plan.get('legacyTerminalStates', {}).get(pr['key'])
                 if (not isinstance(record, dict) or not isinstance(record.get('headRefOid'), str) or
                         pr.get('head') != record['headRefOid'].lower() or
                         state not in ('OPEN', 'CLOSED', 'MERGED') or record.get('state') != state):
                     recorded_prs_match = False
                     break
-        same_inputs = all(scope.get(key) == value for key, value in plan['scope'].items()
-                          if key not in ('ignoreWorkspaces', 'tracked'))
+        scope_keys = (scope.keys() | plan['scope'].keys()) - {'ignoreWorkspaces', 'tracked'}
+        same_inputs = all(scope.get(key) == plan['scope'].get(key) for key in scope_keys)
         observed_tracked = all(f"{pr['repository']}#{pr['number']}" in observed for pr in scope['tracked'])
         coverage = result.get('coverage')
         if (same_inputs and observed_tracked and recorded_prs_match and checked and
                 dt.timedelta() <= ap['now']() - checked < PARTIAL_MAX_AGE and
                 matches_coverage(scope, coverage) and set(coverage['repositories']) == set(plan['coverage']['repositories']) and
-                result.get('auditReviewed') == {key: group['version'] for key, group in audit.items()} and
                 all(observed.get(pr_key(row['pr_url']), {}).get('head') == row['head'] for row in result['board_findings'])):
-            evidence.update(fingerprint=plan['fingerprint'], acknowledgedFingerprint=plan['fingerprint'])
+            versions = {key: group['version'] for key, group in audit.items()}
+            reviewed = result.get('auditReviewed', {})
+            mismatches = result.get('auditMismatches', [])
+            if (mismatches == [] and isinstance(reviewed, dict) and
+                    all(key in versions and versions[key] == version for key, version in reviewed.items())):
+                if reviewed == versions:
+                    evidence.update(fingerprint=plan['fingerprint'], acknowledgedFingerprint=plan['fingerprint'])
+                elif (plan.get('auditReadbackSupported') is True and result.get('auditMismatches') == [] and
+                      type(result.get('changed')) is bool):
+                    readback = readback_full_audit(ap, plan, scope, checked, versions)
+                    if readback:
+                        current = ap['load'](ap['SCHED'], {})
+                        if (registry(ap, config, schedule=current) == scope and
+                                current.get('tracked_reconcile_checkpoint', {}).get('heads', {}) == recorded_heads):
+                            evidence.update(fingerprint=plan['fingerprint'], acknowledgedFingerprint=plan['fingerprint'],
+                                            auditReadback=readback)
     return write_checkpoint(ap, config, 'reconcile-board-' if board_only else 'reconcile-full-', evidence, task)
 
 
@@ -688,8 +734,9 @@ def install(ap, config, entrypoint=None):
                 and type(cached.get('retryAt')) is int and current < cached['retryAt'] <= current + 3600):
             rest, _ = original(due, dry=True)
             return (rest, budget_deferred(cached)), None
-        scope = registry(ap, config)
-        proof = checkpoint_proof(ap)
+        schedule = ap['load'](ap['SCHED'], {})
+        scope = registry(ap, config, schedule=schedule)
+        proof = checkpoint_proof(ap, schedule=schedule)
         if proof is None:
             return None, 'missing_scope_proof'
         evidence, acknowledged = proof
@@ -748,7 +795,11 @@ def install(ap, config, entrypoint=None):
         audit_snapshot = report.pop('auditSnapshot', None)
         if isinstance(audit_snapshot, dict) and set(audit_snapshot) == {'prs', 'issues', 'hosts'}:
             full_plan = {'scope': scope, 'fingerprint': report['fingerprint'], 'checkedAt': report['checkedAt'],
-                         'coverage': report['coverage'], 'auditSnapshot': audit_snapshot}
+                         'coverage': report['coverage'], 'auditSnapshot': audit_snapshot,
+                         'auditReadbackSupported': report.get('auditReadbackSupported') is True}
+            # Capture the last official terminal state before the agent can update its heads.
+            full_plan['legacyTerminalStates'] = legacy_terminal_states(
+                audit_snapshot['prs']['facts'], schedule.get('tracked_reconcile_checkpoint', {}).get('heads', {}))
         if pending or os.path.exists(board_report):
             os.makedirs(folder, mode=0o700, exist_ok=True)
             handle, path = tempfile.mkstemp(prefix='board-', suffix='.json', dir=folder)
@@ -916,7 +967,11 @@ def install(ap, config, entrypoint=None):
                                '새로 전체 조회한 결과를 auditSnapshot의 prs·issues·hosts 자료와 대조한다. '
                                '각 그룹의 전체 항목과 버전(PR 상태·head·리뷰 ID·결정, 이슈 연결, 실행·큐·재개)을 확인한 경우에만 '
                                '그 그룹의 version을 결과 JSON auditReviewed의 같은 키에 넣는다. '
-                               '차이가 있거나 비교할 수 없는 그룹은 생략한다. 전체 대조 결과 자체는 현재 확인한 상태를 사용한다.')
+                               '실제로 관측한 값이 다르면 해당 그룹 이름을 결과 JSON auditMismatches에 넣고, '
+                               '값 차이를 발견하지 않았으면 auditMismatches를 빈 배열로 기록한다. '
+                               '독립적으로 확인하지 못한 그룹은 auditReviewed에서 생략한다. '
+                               '이 경우 checkpoint-full이 같은 범위의 공식 소스에서 세 그룹을 다시 읽어 비교한다. '
+                               '종료 PR의 과거 리뷰를 다시 조회하지 않는다. 전체 대조 결과 자체는 현재 확인한 상태를 사용한다.')
                 executable = shlex.join(command)
                 prompt = prompt.replace(f'{ap["AP"]}/bin/ap checkpoint --evidence', f'{executable} --evidence')
                 prompt += (f' 공식 체크포인트는 `{executable} --evidence <결과 JSON의 절대경로>`로 작성한다. '

@@ -652,10 +652,13 @@ async function route(req, res) {
     return;
   }
 
-  if (url.pathname === '/api/autopilot/reconcile' && req.method === 'POST') {
+  const verifyingAudit = url.pathname === '/api/autopilot/reconcile/verify-audit';
+  if ((url.pathname === '/api/autopilot/reconcile' || verifyingAudit) && req.method === 'POST') {
     if (!AUTOPILOT_PERIODIC_RECONCILE || !state.enabled)
       return sendJson(res, 409, { error: 'periodic reconciliation is disabled' });
     const input = await readBodyJson(req);
+    if (verifyingAudit !== (input?.verifyAuditFingerprint !== undefined))
+      return sendJson(res, 400, { error: 'invalid audit verification request' });
     try {
       sendJson(res, 200, await reconcileRoutineAutopilot(input));
     } catch (error) {
@@ -1882,7 +1885,12 @@ async function reconcileRoutineAutopilot(input) {
     throw new Error('reconciliation already running');
   reconciliationInFlight.add(key);
   try {
-    const records = (state.autopilotReconciliations ||= {});
+    const verifyingAudit = input.verifyAuditFingerprint !== undefined;
+    const records = verifyingAudit
+      ? state.autopilotReconciliations ?? {}
+      : (state.autopilotReconciliations ||= {});
+    if (verifyingAudit && records[key]?.pending?.fingerprint !== input.verifyAuditFingerprint)
+      return { status: 'stale' };
     const legacy = legacyKey && records[legacyKey];
     // Scope expansion needs a fresh baseline but must retain unresolved board work.
     const record = (records[key] ||= legacy
@@ -1969,10 +1977,11 @@ async function reconcileRoutineAutopilot(input) {
       record,
       persist: () => persistState(true),
     });
-    log('info', 'autopilot reconciliation GitHub reads', {
-      prs: report.counts.prs,
-      ...report.githubReads,
-    });
+    if (report.counts)
+      log('info', verifyingAudit ? 'autopilot audit verification GitHub reads' : 'autopilot reconciliation GitHub reads', {
+        prs: report.counts.prs,
+        ...report.githubReads,
+      });
     if (report.changed && report.changes) {
       const counts = {};
       for (const { kind } of report.changes.checks)
