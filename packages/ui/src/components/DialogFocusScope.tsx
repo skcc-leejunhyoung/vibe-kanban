@@ -3,6 +3,7 @@ import { FocusScope } from '@radix-ui/react-focus-scope';
 
 import {
   findDialogPrimaryAction,
+  focusPrimaryWhenReady,
   restoreDialogFocus,
   useDialogFocusGuard,
 } from '../lib/dialog-keyboard';
@@ -30,7 +31,8 @@ interface DialogFocusScopeProps {
  * - joins Radix's focus-scope stack, so a Radix modal underneath (the command
  *   bar) is paused instead of pulling focus back to its own input;
  * - on open, focuses the primary action or the container — a dialog that
- *   autofocuses its own field keeps it;
+ *   autofocuses its own field keeps it; a primary still disabled while the
+ *   dialog loads gets focus once enabled (`focusPrimaryWhenReady`);
  * - while it is the top modal layer, reclaims focus that lands behind it
  *   (`useDialogFocusGuard`), leaving layers stacked above alone;
  * - on close, returns focus to the opener without select()ing it (Radix's
@@ -53,12 +55,21 @@ export function DialogFocusScope({
   const getContainer = React.useCallback(() => containerRef.current, []);
   useDialogFocusGuard({ getContainer, isTopLayer });
 
+  const stopWaitingRef = React.useRef<(() => void) | null>(null);
+  React.useEffect(() => () => stopWaitingRef.current?.(), []);
+
   const handleMountAutoFocus = React.useCallback(
     (event: Event) => {
       event.preventDefault();
       const el = containerRef.current;
       if (!el) return;
-      ((focusPrimary && findDialogPrimaryAction(el)) || el).focus();
+      const primary = focusPrimary ? findDialogPrimaryAction(el) : null;
+      (primary ?? el).focus();
+      // Disabled while loading (e.g. the retry confirm): focus it once ready.
+      if (focusPrimary && !primary) {
+        stopWaitingRef.current?.();
+        stopWaitingRef.current = focusPrimaryWhenReady(el);
+      }
     },
     [focusPrimary]
   );

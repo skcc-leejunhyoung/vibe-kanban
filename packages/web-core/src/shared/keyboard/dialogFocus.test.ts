@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  focusPrimaryWhenReady,
   isLayeredAbove,
   keepDialogFocusOnLayerClose,
   restoreDialogFocus,
@@ -140,5 +141,73 @@ describe('isLayeredAbove', () => {
     expect(isLayeredAbove(container, child(dialog) as unknown as Element)).toBe(
       true
     );
+  });
+});
+
+describe('focusPrimaryWhenReady', () => {
+  // A dialog that opened with its confirm disabled (still loading).
+  const setup = (type: string | null) => {
+    const confirm = {
+      disabled: true,
+      getAttribute: (name: string) => (name === 'type' ? type : null),
+      hasAttribute: () => false,
+      focus: vi.fn(),
+    };
+    const listeners: Record<string, (event: unknown) => void> = {};
+    const container = {
+      querySelectorAll: (sel: string) =>
+        sel === 'button' || (sel === 'button[type="submit"]' && type)
+          ? [confirm]
+          : [],
+      addEventListener: (name: string, fn: (event: unknown) => void) => {
+        listeners[name] = fn;
+      },
+      removeEventListener: vi.fn(),
+    };
+    let notify = () => {};
+    let connected = false;
+    const disconnect = vi.fn(() => {
+      connected = false;
+    });
+    vi.stubGlobal(
+      'MutationObserver',
+      class {
+        constructor(cb: () => void) {
+          notify = () => connected && cb();
+        }
+        observe() {
+          connected = true;
+        }
+        disconnect = disconnect;
+      }
+    );
+    vi.stubGlobal('document', { activeElement: container, body });
+    focusPrimaryWhenReady(container as unknown as HTMLElement);
+    const enable = () => {
+      confirm.disabled = false;
+      notify();
+    };
+    return { confirm, container, listeners, enable, disconnect };
+  };
+
+  it('focuses the submit once it is enabled while the container holds focus', () => {
+    const { confirm, enable, disconnect } = setup('submit');
+    enable();
+    expect(confirm.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(disconnect).toHaveBeenCalled();
+  });
+
+  it('gives up once something inside the dialog took focus', () => {
+    const { confirm, container, listeners, enable } = setup('submit');
+    listeners.focusin({ target: { tagName: 'INPUT' } });
+    vi.stubGlobal('document', { activeElement: container, body });
+    enable();
+    expect(confirm.focus).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a lone untyped button as the confirm', () => {
+    const { confirm, enable } = setup(null);
+    enable();
+    expect(confirm.focus).not.toHaveBeenCalled();
   });
 });

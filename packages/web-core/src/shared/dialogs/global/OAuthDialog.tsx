@@ -357,6 +357,7 @@ const OAuthDialogImpl = create<OAuthDialogProps>((props) => {
                 <>
                   <Input
                     id="local-auth-email"
+                    autoFocus
                     type="email"
                     value={localEmail}
                     onChange={(event) => setLocalEmail(event.target.value)}

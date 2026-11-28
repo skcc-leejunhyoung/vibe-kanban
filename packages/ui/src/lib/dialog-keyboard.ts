@@ -103,6 +103,48 @@ export function findDialogPrimaryAction(
   return candidates.length === 1 ? candidates[0] : null;
 }
 
+/**
+ * A confirm that is disabled (or not rendered yet) while the dialog loads
+ * leaves the open-time focus on the container, where Enter does nothing.
+ * Moves focus to the declared primary (`data-dialog-primary` or
+ * `type="submit"`) once it becomes available, as long as focus still rests on
+ * the container; gives up as soon as anything inside the dialog takes focus.
+ * Returns a cleanup.
+ */
+export function focusPrimaryWhenReady(container: HTMLElement): () => void {
+  const onFocusIn = (event: FocusEvent) => {
+    if (event.target !== container) stop();
+  };
+  const observer = new MutationObserver(() => {
+    if (document.activeElement !== container) return;
+    const primary = findDialogPrimaryAction(container);
+    // The single-untyped-button fallback is only trusted at open time: a
+    // button left alone mid-load (e.g. "Open in web") is no confirm.
+    if (
+      !primary ||
+      (!primary.hasAttribute(DIALOG_PRIMARY_ACTION_ATTR) &&
+        primary.getAttribute('type') !== 'submit')
+    ) {
+      return;
+    }
+    stop();
+    // The dialog is already on screen; don't scroll its warnings away.
+    primary.focus({ preventScroll: true });
+  });
+  function stop() {
+    observer.disconnect();
+    container.removeEventListener('focusin', onFocusIn);
+  }
+  observer.observe(container, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ['disabled', 'type', DIALOG_PRIMARY_ACTION_ATTR],
+  });
+  container.addEventListener('focusin', onFocusIn);
+  return stop;
+}
+
 /** True while keyboard focus sits inside an open dialog. */
 export function isFocusInDialog(): boolean {
   const active = document.activeElement;

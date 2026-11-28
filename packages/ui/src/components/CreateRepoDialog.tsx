@@ -96,6 +96,7 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
               </label>
               <input
                 type="text"
+                autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 onKeyDown={(e) => {

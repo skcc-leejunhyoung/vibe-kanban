@@ -214,6 +214,7 @@ function LinkGithubIssueContent(props: LinkGithubIssueDialogProps) {
               <Label htmlFor="github-issue-url">GitHub issue URL</Label>
               <Input
                 id="github-issue-url"
+                autoFocus
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
                 placeholder="https://github.com/owner/repo/issues/123"

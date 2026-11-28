@@ -449,6 +449,7 @@ function LinkPrToIssueContent({ issueId }: { issueId: string }) {
               <div className="space-y-2">
                 <Label>{t('linkPrToIssue.urlLabel', 'Pull Request URL')}</Label>
                 <Input
+                  autoFocus
                   placeholder={t('linkPrToIssue.urlPlaceholder')}
                   value={prUrl}
                   onChange={(e) => handleUrlChange(e.target.value)}
