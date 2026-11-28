@@ -241,17 +241,11 @@ function WorkspaceSelectionContent({
     restoreDialogFocus(previousFocusRef.current);
   }, []);
 
-  // Prevent Radix from managing focus on open - let cmdk handle it
-  const handleOpenAutoFocus = useCallback((event: Event) => {
-    event.preventDefault();
-  }, []);
-
   return (
     <CommandDialog
       open={modal.visible}
       onOpenChange={(open) => !open && modal.hide()}
       onCloseAutoFocus={handleCloseAutoFocus}
-      onOpenAutoFocus={handleOpenAutoFocus}
     >
       <Command
         className="rounded-sm border border-border [&_[cmdk-group-heading]]:px-base [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-low [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-group]]:px-half [&_[cmdk-input-wrapper]_svg]:h-4 [&_[cmdk-input-wrapper]_svg]:w-4 [&_[cmdk-input]]:h-12 [&_[cmdk-item]]:px-base [&_[cmdk-item]]:py-half"

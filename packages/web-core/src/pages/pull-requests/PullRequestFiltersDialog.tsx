@@ -8,6 +8,7 @@ import {
 } from '@vibe/ui/components/Dialog';
 import { Switch } from '@vibe/ui/components/Switch';
 import { Button } from '@vibe/ui/components/Button';
+import { findDialogPrimaryAction } from '@vibe/ui/lib/dialog-keyboard';
 import { GitHubApiErrorAlert } from '@/shared/components/GitHubApiErrorAlert';
 
 const selectClassName =
@@ -45,7 +46,19 @@ export function PullRequestFiltersDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="p-0">
+      <DialogContent
+        className="p-0"
+        // Radix would focus the first control (a "Clear" link while repos are
+        // filtered), so Return wiped filters; land on Done instead.
+        onOpenAutoFocus={(event) => {
+          const done = findDialogPrimaryAction(
+            event.currentTarget as HTMLElement
+          );
+          if (!done) return;
+          event.preventDefault();
+          done.focus();
+        }}
+      >
         <div className="border-b border-border px-double pb-base pt-double">
           <DialogHeader className="space-y-half">
             <DialogTitle>{title}</DialogTitle>
@@ -207,10 +220,12 @@ export function PullRequestFiltersDialog({
         </div>
 
         <div className="flex justify-between border-t border-border p-base">
-          <Button variant="ghost" onClick={onReset}>
+          <Button type="button" variant="ghost" onClick={onReset}>
             Reset
           </Button>
-          <Button onClick={() => onOpenChange(false)}>Done</Button>
+          <Button type="submit" onClick={() => onOpenChange(false)}>
+            Done
+          </Button>
         </div>
       </DialogContent>
     </Dialog>

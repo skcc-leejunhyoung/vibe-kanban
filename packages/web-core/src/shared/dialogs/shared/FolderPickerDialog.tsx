@@ -190,6 +190,8 @@ const FolderPickerDialogImpl = create<FolderPickerDialogProps>(
                 </div>
                 <div className="flex space-x-2 min-w-0">
                   <Input
+                    // Nothing to select yet: start where the path is typed.
+                    autoFocus={!value}
                     value={manualPath}
                     onChange={handleManualPathChange}
                     onKeyDown={(e) => {

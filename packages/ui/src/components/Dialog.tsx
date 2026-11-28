@@ -177,8 +177,9 @@ const DialogContent = React.forwardRef<
     const openerRef = React.useRef<HTMLElement | null>(null);
     const handleOpenAutoFocus = React.useCallback(
       (event: Event) => {
-        onOpenAutoFocus?.(event);
+        // Before the caller's handler, which may move focus into the dialog.
         openerRef.current = document.activeElement as HTMLElement | null;
+        onOpenAutoFocus?.(event);
       },
       [onOpenAutoFocus]
     );

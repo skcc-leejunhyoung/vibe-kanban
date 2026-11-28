@@ -259,7 +259,16 @@ export function KanbanFiltersDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="p-0">
+      <DialogContent
+        className="p-0"
+        // Radix would focus the first control, the "Simple" mode switch, and
+        // Return would then discard an advanced filter. There is no confirm
+        // here (filters apply live), so start on the dialog itself.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          (event.currentTarget as HTMLElement).focus();
+        }}
+      >
         <div className="border-b border-border px-double pb-base pt-double">
           <DialogHeader className="space-y-half">
             <DialogTitle>{t('kanban.filters', 'Filters')}</DialogTitle>

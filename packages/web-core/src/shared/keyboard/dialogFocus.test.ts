@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   focusPrimaryWhenReady,
+  handleDialogEnter,
   isLayeredAbove,
   keepDialogFocusOnLayerClose,
   restoreDialogFocus,
@@ -209,5 +210,84 @@ describe('focusPrimaryWhenReady', () => {
     const { confirm, enable } = setup(null);
     enable();
     expect(confirm.focus).not.toHaveBeenCalled();
+  });
+});
+
+describe('handleDialogEnter', () => {
+  const confirm = () => ({
+    disabled: false,
+    getAttribute: (name: string) => (name === 'type' ? 'submit' : null),
+    click: vi.fn(),
+  });
+  const dialogWith = (primary: ReturnType<typeof confirm>, field = false) => ({
+    querySelectorAll: (sel: string) =>
+      sel === 'button[type="submit"]' || sel === 'button' ? [primary] : [],
+    querySelector: (sel: string) =>
+      field && sel.includes('textarea') ? {} : null,
+  });
+  // `matches` lists the selectors the target's closest() hits.
+  const target = (matches: string[]) => ({
+    closest: (sel: string) =>
+      sel.split(', ').some((part) => matches.includes(part)) ? {} : null,
+  });
+  const enter = (t: unknown, extra: Partial<KeyboardEvent> = {}) =>
+    ({
+      key: 'Enter',
+      target: t,
+      repeat: false,
+      isComposing: false,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      ...extra,
+    }) as unknown as KeyboardEvent;
+  const run = (event: KeyboardEvent, primary = confirm(), field = false) => {
+    handleDialogEnter(
+      event,
+      dialogWith(primary, field) as unknown as HTMLElement
+    );
+    return primary;
+  };
+
+  it('presses the primary from the shell, a switch or <body>', () => {
+    for (const t of [target([]), target(['[role="switch"]'])]) {
+      const event = enter(t);
+      expect(run(event).click).toHaveBeenCalled();
+      expect(event.preventDefault).toHaveBeenCalled();
+    }
+  });
+
+  it('leaves Enter to buttons, links and text fields', () => {
+    for (const sel of ['button', 'a[href]', 'textarea', '[role="option"]']) {
+      const event = enter(target([sel]));
+      expect(run(event).click).not.toHaveBeenCalled();
+      expect(event.preventDefault).not.toHaveBeenCalled();
+    }
+    const input = enter(
+      target(['input:not([type="checkbox"]):not([type="radio"])'])
+    );
+    expect(run(input).click).not.toHaveBeenCalled();
+  });
+
+  it('leaves Enter alone in a dialog that has a field to type in', () => {
+    const event = enter(target([]));
+    expect(run(event, confirm(), true).click).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('never acts on a held Return, and stops it from pressing a button', () => {
+    const onShell = enter(target([]), { repeat: true });
+    expect(run(onShell).click).not.toHaveBeenCalled();
+    const onButton = enter(target(['button']), { repeat: true });
+    run(onButton);
+    expect(onButton.preventDefault).toHaveBeenCalled();
+  });
+
+  it('ignores modified Enter and IME composition', () => {
+    for (const extra of [{ shiftKey: true }, { isComposing: true }]) {
+      expect(run(enter(target([]), extra)).click).not.toHaveBeenCalled();
+    }
   });
 });

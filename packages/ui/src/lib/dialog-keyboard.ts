@@ -64,6 +64,51 @@ export function activatesOnEnter(el: Element | null): boolean {
   return !!el?.closest(ENTER_ACTIVATES_SELF_SELECTOR);
 }
 
+// Fields where Enter edits or belongs to the field (newline, its own submit).
+const TEXT_ENTRY_SELECTOR = [
+  'textarea',
+  'select',
+  '[contenteditable]:not([contenteditable="false"])',
+  'input:not([type="checkbox"]):not([type="radio"])',
+].join(', ');
+
+/**
+ * Plain Return inside a confirm-style dialog (no field to type in). Controls
+ * that use Enter themselves (buttons, links) keep it; anywhere else — the
+ * dialog shell after a click on its text, a switch, `<body>` after the focused
+ * button unmounted — it activates the primary action, the way Enter submits a
+ * form. A dialog you type in (a chat composer, a form) never gets this: there
+ * a stray Enter after the field lost focus must not send. A held Return
+ * activates nothing: a confirm that took focus mid-press (it finished
+ * loading) would otherwise fire unasked.
+ */
+export function handleDialogEnter(
+  event: KeyboardEvent,
+  container: HTMLElement
+): void {
+  if (
+    event.key !== 'Enter' ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.shiftKey ||
+    event.isComposing
+  ) {
+    return;
+  }
+  const target = event.target as Element | null;
+  if (event.repeat) {
+    if (activatesOnEnter(target)) event.preventDefault();
+    return;
+  }
+  if (activatesOnEnter(target) || target?.closest(TEXT_ENTRY_SELECTOR)) return;
+  if (container.querySelector(TEXT_ENTRY_SELECTOR)) return;
+  const primary = findDialogPrimaryAction(container);
+  if (!primary) return;
+  event.preventDefault();
+  primary.click();
+}
+
 export function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(
     container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
@@ -406,11 +451,12 @@ export function useDialogKeyboard({
   }, [open, onClose, isTopLayer]);
 
   // Cmd/Ctrl+Enter — activate the primary action from anywhere in the
-  // dialog, including textareas and rich-text editors.
+  // dialog, including textareas and rich-text editors. Plain Enter does the
+  // same where nothing else uses it (`handleDialogEnter`).
   useEffect(() => {
     if (!open) return;
     const handleConfirm = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !isDialogConfirmKey(event)) return;
+      if (event.defaultPrevented || event.key !== 'Enter') return;
       if (!isTopLayer()) return;
       const container = getContainer();
       // Escape may blur to body; a closing menu still owns its event.
@@ -420,6 +466,10 @@ export function useDialogKeyboard({
           event.target !== document.documentElement &&
           !container.contains(event.target as Node))
       ) {
+        return;
+      }
+      if (!isDialogConfirmKey(event)) {
+        handleDialogEnter(event, container);
         return;
       }
       const primary = findDialogPrimaryAction(container);

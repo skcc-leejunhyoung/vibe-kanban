@@ -38,6 +38,14 @@ beforeEach(async () => {
     click: send,
   } as unknown as HTMLButtonElement;
   dialog.querySelectorAll = vi.fn().mockReturnValue([primary]);
+  // A chat dialog holds a composer; that is what keeps plain Enter from
+  // sending once the composer lost focus.
+  const composer = { tagName: 'DIV' };
+  Object.assign(dialog, {
+    closest: () => null,
+    querySelector: (selector: string) =>
+      selector.includes('contenteditable') ? composer : null,
+  });
   Object.defineProperty(document, 'activeElement', {
     configurable: true,
     value: dialog,

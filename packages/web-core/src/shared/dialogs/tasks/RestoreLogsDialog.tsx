@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Dialog,
@@ -44,6 +45,15 @@ export type RestoreLogsDialogResult = {
   performGitReset?: boolean;
   forceWhenDirty?: boolean;
 };
+
+// The toggles are role="switch" divs: Space flips them, Enter is left to the
+// dialog, which presses Retry (see handleDialogEnter).
+const onSwitchKeyDown =
+  (toggle: () => void) => (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== ' ') return;
+    event.preventDefault();
+    toggle();
+  };
 
 const RestoreLogsDialogImpl = create<RestoreLogsDialogProps>(
   ({
@@ -161,10 +171,27 @@ const RestoreLogsDialogImpl = create<RestoreLogsDialogProps>(
     const hasProcessesToDelete = deletedCount > 0;
     const repoCount = repoInfo.length;
 
+    // Retry stays disabled until uncommitted changes are acknowledged; put
+    // focus on that switch (Space, then Return) unless the user moved it.
+    const acknowledgeRef = useRef<HTMLDivElement | null>(null);
+    useEffect(() => {
+      const el = acknowledgeRef.current;
+      if (isLoading || !el) return;
+      if (document.activeElement === el.closest('[role="dialog"]')) el.focus();
+    }, [isLoading, anyDirty]);
+
     const isConfirmDisabled =
       isLoading ||
       (anyDirty && !acknowledgeUncommitted) ||
       (hasRisk && worktreeResetOn && needGitReset && !forceReset);
+
+    // Unmount on close: a hidden nice-modal keeps its state, so the next open
+    // would start from the last one's toggles (a force reset included) and
+    // from a stale "loaded" state that focuses Retry before it reloads.
+    const close = () => {
+      modal.hide();
+      modal.remove();
+    };
 
     const handleConfirm = () => {
       modal.resolve({
@@ -172,13 +199,26 @@ const RestoreLogsDialogImpl = create<RestoreLogsDialogProps>(
         performGitReset: worktreeResetOn,
         forceWhenDirty: forceReset,
       } as RestoreLogsDialogResult);
-      modal.hide();
+      close();
     };
 
     const handleCancel = () => {
       modal.resolve({ action: 'canceled' } as RestoreLogsDialogResult);
-      modal.hide();
+      close();
     };
+
+    const toggleDirtyReset = () =>
+      setWorktreeResetOn((on) => {
+        if (forceReset) return !on; // free toggle when forced
+        // Without force, only allow explicitly disabling reset
+        return false;
+      });
+    const toggleForceReset = () =>
+      setForceReset((v) => {
+        const next = !v;
+        if (next) setWorktreeResetOn(true);
+        return next;
+      });
 
     const handleOpenChange = (open: boolean) => {
       if (!open) {
@@ -313,10 +353,15 @@ const RestoreLogsDialogImpl = create<RestoreLogsDialogProps>(
                           .
                         </p>
                         <div
+                          ref={acknowledgeRef}
                           className="mt-2 w-full flex items-center cursor-pointer select-none"
                           role="switch"
+                          tabIndex={0}
                           aria-checked={acknowledgeUncommitted}
                           onClick={() => setAcknowledgeUncommitted((v) => !v)}
+                          onKeyDown={onSwitchKeyDown(() =>
+                            setAcknowledgeUncommitted((v) => !v)
+                          )}
                         >
                           <div className="text-xs text-muted-foreground flex-1 min-w-0 break-words">
                             {t(
@@ -373,8 +418,12 @@ const RestoreLogsDialogImpl = create<RestoreLogsDialogProps>(
                         <div
                           className="mt-2 w-full flex items-center cursor-pointer select-none"
                           role="switch"
+                          tabIndex={0}
                           aria-checked={worktreeResetOn}
                           onClick={() => setWorktreeResetOn((v) => !v)}
+                          onKeyDown={onSwitchKeyDown(() =>
+                            setWorktreeResetOn((v) => !v)
+                          )}
                         >
                           <div className="text-xs text-muted-foreground flex-1 min-w-0 break-words">
                             {worktreeResetOn
@@ -470,13 +519,10 @@ const RestoreLogsDialogImpl = create<RestoreLogsDialogProps>(
                         <div
                           className={`mt-2 w-full flex items-center select-none cursor-pointer`}
                           role="switch"
-                          onClick={() => {
-                            setWorktreeResetOn((on) => {
-                              if (forceReset) return !on; // free toggle when forced
-                              // Without force, only allow explicitly disabling reset
-                              return false;
-                            });
-                          }}
+                          tabIndex={0}
+                          aria-checked={worktreeResetOn && forceReset}
+                          onClick={toggleDirtyReset}
+                          onKeyDown={onSwitchKeyDown(toggleDirtyReset)}
                         >
                           <div className="text-xs text-muted-foreground flex-1 min-w-0 break-words">
                             {forceReset
@@ -509,13 +555,10 @@ const RestoreLogsDialogImpl = create<RestoreLogsDialogProps>(
                         <div
                           className="mt-2 w-full flex items-center cursor-pointer select-none"
                           role="switch"
-                          onClick={() => {
-                            setForceReset((v) => {
-                              const next = !v;
-                              if (next) setWorktreeResetOn(true);
-                              return next;
-                            });
-                          }}
+                          tabIndex={0}
+                          aria-checked={forceReset}
+                          onClick={toggleForceReset}
+                          onKeyDown={onSwitchKeyDown(toggleForceReset)}
                         >
                           <div className="text-xs font-medium text-destructive flex-1 min-w-0 break-words">
                             {t('restoreLogsDialog.resetWorktree.forceReset')}

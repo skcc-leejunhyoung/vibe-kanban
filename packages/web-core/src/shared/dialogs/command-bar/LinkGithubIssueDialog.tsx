@@ -114,6 +114,12 @@ function LinkGithubIssueContent(props: LinkGithubIssueDialogProps) {
     };
   }, [client, props.projectId, props.runtime, selectedHostId]);
 
+  const canSubmit =
+    !busy &&
+    !(props.runtime === 'remote' && !selectedHostId) &&
+    !!ruleId &&
+    !(mode === 'existing' && !url.trim());
+
   const submit = async () => {
     if (!ruleId || (mode === 'existing' && !url.trim())) return;
     setBusy(true);
@@ -217,6 +223,16 @@ function LinkGithubIssueContent(props: LinkGithubIssueDialogProps) {
                 autoFocus
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === 'Enter' &&
+                    !event.nativeEvent.isComposing &&
+                    canSubmit
+                  ) {
+                    event.preventDefault();
+                    void submit();
+                  }
+                }}
                 placeholder="https://github.com/owner/repo/issues/123"
               />
             </div>
@@ -238,16 +254,7 @@ function LinkGithubIssueContent(props: LinkGithubIssueDialogProps) {
           >
             Cancel
           </Button>
-          <Button
-            type="submit"
-            onClick={submit}
-            disabled={
-              busy ||
-              (props.runtime === 'remote' && !selectedHostId) ||
-              !ruleId ||
-              (mode === 'existing' && !url.trim())
-            }
-          >
+          <Button type="submit" onClick={submit} disabled={!canSubmit}>
             {busy
               ? 'Working…'
               : mode === 'create'
