@@ -746,6 +746,28 @@ class PeriodicTests(unittest.TestCase):
         values[os.path.join(self.folder, 'pr-reviews.json')] = {'reviews': {'synthetic/widgets#21': {'session_id': ledger}}}
         self.assertEqual(adapter.registry(self.ap, self.config)['watchSessions'], [review.lower(), pending, ledger])
 
+    def test_dispatch_repositories_are_used_in_the_gate_scope_and_change_index(self):
+        gate, calls, values = self.fixture()
+        self.config['readRepositories'] = ['synthetic/gadgets']
+        values['dispatch']['requests'].update({
+            'automatic': {'pr': 17, 'auto_repo': 'Synthetic/Gadgets'},
+            'explicit_repo': {'pr': 18, 'repo': 'Synthetic/Gadgets', 'auto_repo': 'synthetic/widgets'},
+            'explicit_repository': {'pr': 19, 'repository': 'Synthetic/Gadgets', 'auto_repo': 'synthetic/widgets'},
+            'legacy': {'pr': 20},
+        })
+
+        self.assertEqual(gate(['periodic due'])[1]['status'], 'handled')
+        request, = [body for name, body in calls if name == 'request']
+        self.assertEqual(request['tracked'], [
+            {'repository': 'synthetic/gadgets', 'number': 17},
+            {'repository': 'synthetic/gadgets', 'number': 18},
+            {'repository': 'synthetic/gadgets', 'number': 19},
+            {'repository': 'synthetic/widgets', 'number': 20},
+        ])
+        self.assertEqual(set(request['registryIndex']['byPr']), {
+            'synthetic/gadgets#17', 'synthetic/gadgets#18', 'synthetic/gadgets#19', 'synthetic/widgets#20',
+        })
+
     def test_one_agent_checkpoint_establishes_a_quiet_baseline(self):
         _, _, values = self.fixture()
         self.config['projectId'] = '20000000-0000-4000-8000-000000000001'

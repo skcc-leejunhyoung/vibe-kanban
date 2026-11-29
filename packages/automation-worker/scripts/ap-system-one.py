@@ -37,6 +37,10 @@ def semantic_registry(value):
     return value
 
 
+def registry_repository(row, config):
+    return row.get('repo') or row.get('repository') or row.get('auto_repo') or config.get('defaultRepository')
+
+
 def registry_index(stable, config):
     by_pr, unscoped = {}, []
     for group, entries in stable.items():
@@ -50,7 +54,7 @@ def registry_index(stable, config):
         for key, row in items:
             default_pr = key if group == 'board_rows' else None
             pr = row.get('pr', default_pr) if isinstance(row, dict) else None
-            repo = (row.get('repo') or row.get('repository') or config.get('defaultRepository')) if pr else None
+            repo = registry_repository(row, config) if pr else None
             if not repo or not re.fullmatch(r'#[1-9]\d*|[1-9]\d*', str(pr)):
                 unscoped.append((group, key, row))
                 continue
@@ -82,7 +86,7 @@ def registry(ap, config, *, schedule=None):
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get('pr'):
             continue
-        repo = entry.get('repo') or entry.get('repository') or config.get('defaultRepository')
+        repo = registry_repository(entry, config)
         refs.append({'repository': repo, 'number': int(str(entry['pr']).lstrip('#'))})
     checked = set()   # repositories of PRs the periodic agent itself recorded as reconciled
     for url in (schedule.get('tracked_reconcile_checkpoint', {}).get('heads', {})):
@@ -121,7 +125,7 @@ def registry(ap, config, *, schedule=None):
                                             'board_rows': stable['board']['rows'],
                                             'board_needs': stable['board']['needs']}, config)
     scope['boardPrs'] = sorted({
-        '%s#%d' % ((entry.get('repo') or entry.get('repository') or config['defaultRepository']).lower(),
+        '%s#%d' % (registry_repository(entry, config).lower(),
                     int(str(entry['pr']).lstrip('#')))
         for entry in board_entries if entry.get('pr')
     })
