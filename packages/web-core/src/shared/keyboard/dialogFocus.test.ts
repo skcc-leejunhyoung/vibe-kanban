@@ -214,14 +214,19 @@ describe('focusPrimaryWhenReady', () => {
 });
 
 describe('handleDialogEnter', () => {
-  const confirm = () => ({
+  const confirm = (type: string | null = 'submit') => ({
     disabled: false,
-    getAttribute: (name: string) => (name === 'type' ? 'submit' : null),
+    getAttribute: (name: string) => (name === 'type' ? type : null),
+    hasAttribute: () => false,
     click: vi.fn(),
   });
   const dialogWith = (primary: ReturnType<typeof confirm>, field = false) => ({
     querySelectorAll: (sel: string) =>
-      sel === 'button[type="submit"]' || sel === 'button' ? [primary] : [],
+      sel === 'button' ||
+      (sel === 'button[type="submit"]' &&
+        primary.getAttribute('type') === 'submit')
+        ? [primary]
+        : [],
     querySelector: (sel: string) =>
       field && sel.includes('textarea') ? {} : null,
   });
@@ -269,6 +274,12 @@ describe('handleDialogEnter', () => {
       target(['input:not([type="checkbox"]):not([type="radio"])'])
     );
     expect(run(input).click).not.toHaveBeenCalled();
+  });
+
+  it('does not press a lone untyped button, e.g. a transcript toggle', () => {
+    const event = enter(target([]));
+    expect(run(event, confirm(null)).click).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
   });
 
   it('leaves Enter alone in a dialog that has a field to type in', () => {

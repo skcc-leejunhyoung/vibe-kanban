@@ -103,7 +103,7 @@ export function handleDialogEnter(
   }
   if (activatesOnEnter(target) || target?.closest(TEXT_ENTRY_SELECTOR)) return;
   if (container.querySelector(TEXT_ENTRY_SELECTOR)) return;
-  const primary = findDialogPrimaryAction(container);
+  const primary = findDeclaredPrimaryAction(container);
   if (!primary) return;
   event.preventDefault();
   primary.click();
@@ -162,16 +162,8 @@ export function focusPrimaryWhenReady(container: HTMLElement): () => void {
   };
   const observer = new MutationObserver(() => {
     if (document.activeElement !== container) return;
-    const primary = findDialogPrimaryAction(container);
-    // The single-untyped-button fallback is only trusted at open time: a
-    // button left alone mid-load (e.g. "Open in web") is no confirm.
-    if (
-      !primary ||
-      (!primary.hasAttribute(DIALOG_PRIMARY_ACTION_ATTR) &&
-        primary.getAttribute('type') !== 'submit')
-    ) {
-      return;
-    }
+    const primary = findDeclaredPrimaryAction(container);
+    if (!primary) return;
     stop();
     // The dialog is already on screen; don't scroll its warnings away.
     primary.focus({ preventScroll: true });
@@ -188,6 +180,24 @@ export function focusPrimaryWhenReady(container: HTMLElement): () => void {
   });
   container.addEventListener('focusin', onFocusIn);
   return stop;
+}
+
+/**
+ * `findDialogPrimaryAction` without its lone-untyped-button fallback: only a
+ * button the dialog declared as its confirm (`data-dialog-primary` or
+ * `type="submit"`). For when the dialog acts on its own — after a load, on a
+ * stray Enter — where a lone content button (a transcript entry's toggle,
+ * "Open in web") is no confirm.
+ */
+function findDeclaredPrimaryAction(
+  container: HTMLElement
+): HTMLButtonElement | null {
+  const primary = findDialogPrimaryAction(container);
+  return primary &&
+    (primary.getAttribute('type') === 'submit' ||
+      primary.hasAttribute(DIALOG_PRIMARY_ACTION_ATTR))
+    ? primary
+    : null;
 }
 
 /** True while keyboard focus sits inside an open dialog. */
