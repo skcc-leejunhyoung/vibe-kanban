@@ -328,7 +328,7 @@ class PeriodicTests(unittest.TestCase):
         plan = json.loads(path.read_text())
         self.assertEqual(plan['legacyTerminalStates'], {'synthetic/widgets#17': 'MERGED'})
         result_path = Path(self.folder, 'full-result.json')
-        result = {'status': 'ok', 'errors': [], 'changed': False, 'coverage': plan['coverage'],
+        result = {'status': 'ok', 'errors': [], 'coverage': plan['coverage'],
                   'board_snapshot_sha': sha, 'board_findings': [], 'auditReviewed': {},
                   'auditMismatches': [], 'auditReadback': {'checkedAt': 'untrusted'}}
         receipt = {'status': 'verified', 'fingerprint': plan['fingerprint'],
@@ -346,6 +346,7 @@ class PeriodicTests(unittest.TestCase):
         self.ap['api'] = verify
         cases = [
             ('matching', {}, {}, True, True),
+            ('missing_mismatch_report', {'auditMismatches': None}, {}, False, False),
             ('wrong_group_version', {}, {'auditVersions': {**versions, 'hosts': 'e' * 64}}, True, False),
             ('stale_observation', {}, {'status': 'stale'}, True, False),
             ('budget_deferred', {}, {'status': 'deferred'}, True, False),

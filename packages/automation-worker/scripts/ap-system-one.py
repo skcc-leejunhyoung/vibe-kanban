@@ -628,8 +628,7 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
                     all(key in versions and versions[key] == version for key, version in reviewed.items())):
                 if reviewed == versions:
                     evidence.update(fingerprint=plan['fingerprint'], acknowledgedFingerprint=plan['fingerprint'])
-                elif (plan.get('auditReadbackSupported') is True and result.get('auditMismatches') == [] and
-                      type(result.get('changed')) is bool):
+                elif plan.get('auditReadbackSupported') is True and result.get('auditMismatches') == []:
                     readback = readback_full_audit(ap, plan, scope, checked, versions)
                     if readback:
                         current = ap['load'](ap['SCHED'], {})
