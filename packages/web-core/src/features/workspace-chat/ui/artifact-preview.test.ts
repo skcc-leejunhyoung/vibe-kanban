@@ -4,6 +4,7 @@ import {
   deduplicateManagedImages,
   findSegmentArtifact,
   inlinePreviewKind,
+  segmentRejection,
   splitArtifactSegments,
   subagentScope,
 } from './artifact-preview';
@@ -352,5 +353,25 @@ describe('artifact segments', () => {
     expect(
       find({ kind: 'url', raw: '', url: 'https://example.com/report' })
     ).toBe('url');
+  });
+});
+
+describe('rejected attachment lines', () => {
+  it('reads the reason the backend gave for this line only', () => {
+    const [scratch, escape] = splitArtifactSegments(
+      '[QR](../.vibe-scratch/qr/a.png "vibe-artifact")\n' +
+        '[Escape](../../etc/passwd "vibe-artifact")'
+    );
+    const warnings = [
+      'Execution reached the 256 artifact limit',
+      'Attachment not registered: ../../etc/passwd (File is outside workspace)',
+    ];
+    expect(segmentRejection(scratch, warnings)).toBeUndefined();
+    expect(segmentRejection(escape, warnings)).toBe(
+      'File is outside workspace'
+    );
+    expect(
+      segmentRejection({ kind: 'markdown', text: 'x' }, warnings)
+    ).toBeUndefined();
   });
 });

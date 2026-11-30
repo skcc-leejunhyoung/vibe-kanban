@@ -4,7 +4,11 @@ import type { ComponentProps } from 'react';
 import type { ArtifactReference } from 'shared/types';
 import DisplayConversationEntry from './DisplayConversationEntry';
 
-const state = vi.hoisted(() => ({ managed: vi.fn(), legacy: vi.fn() }));
+const state = vi.hoisted(() => ({
+  managed: vi.fn(),
+  legacy: vi.fn(),
+  warnings: [] as string[],
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -30,7 +34,9 @@ vi.mock('@/shared/dialogs/scripts/ScriptFixerDialog', () => ({
   ScriptFixerDialog: {},
 }));
 vi.mock('./ArtifactCards', () => ({
-  useExecutionArtifacts: () => ({ data: { artifacts: [] } }),
+  useExecutionArtifacts: () => ({
+    data: { artifacts: [], warnings: state.warnings },
+  }),
   ArtifactCards: (props: { artifacts: ArtifactReference[] }) => {
     state.legacy(props);
     return null;
@@ -75,7 +81,10 @@ function render(
     />
   );
 }
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  state.warnings = [];
+});
 
 it('renders a managed dashboard exactly at its explicit assistant attachment line', () => {
   const html = render(`Before\n${line}\nAfter`);
@@ -115,4 +124,21 @@ it('keeps archive state and resolves a managed reference ahead of a stale disk o
   expect(
     state.legacy.mock.calls.every(([props]) => props.artifacts.length === 0)
   ).toBe(true);
+});
+
+it('marks a rejected attachment at its own line', () => {
+  state.warnings = [
+    'Attachment not registered: ../../etc/passwd (File is outside workspace)',
+  ];
+  const html = render(
+    'Before\n[Escape](../../etc/passwd "vibe-artifact")\nMiddle\n' +
+      '[Missing](report.html "vibe-artifact")\nAfter'
+  );
+  expect(html.match(/artifacts\.notAttached/g)).toHaveLength(1);
+  expect(html.indexOf('etc/passwd')).toBeLessThan(
+    html.indexOf('artifacts.notAttached')
+  );
+  expect(html.indexOf('artifacts.notAttached')).toBeLessThan(
+    html.indexOf('Middle')
+  );
 });

@@ -80,8 +80,9 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
-/// `path` with `.` and `..` applied to the components as written.
-fn lexical(path: &Path) -> PathBuf {
+/// Paths whose events can change a dependency, even one that does not exist
+/// yet: as written (a symlink may be replaced) and as resolved.
+fn dependency_paths(path: &Path) -> Vec<PathBuf> {
     let mut written = PathBuf::new();
     for component in path.components() {
         match component {
@@ -92,13 +93,6 @@ fn lexical(path: &Path) -> PathBuf {
             component => written.push(component),
         }
     }
-    written
-}
-
-/// Paths whose events can change a dependency, even one that does not exist
-/// yet: as written (a symlink may be replaced) and as resolved.
-fn dependency_paths(path: &Path) -> Vec<PathBuf> {
-    let written = lexical(path);
     let resolved = dunce::canonicalize(&written).ok().or_else(|| {
         let parent = dunce::canonicalize(written.parent()?).ok()?;
         Some(parent.join(written.file_name()?))
@@ -296,6 +290,26 @@ pub fn resolve_path(root: &Path, working_dir: &Path, path: &str) -> Result<PathB
     Ok(path)
 }
 
+/// `base.join(path)` resolved as the OS would as far as it exists, so symlinks
+/// (dangling ones fail) and a `..` after them are followed; only the part not
+/// written yet is taken as written.
+fn resolve_existing(base: &Path, path: &Path) -> Result<PathBuf> {
+    let mut resolved = base.to_path_buf();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            component => resolved.push(component),
+        }
+        if std::fs::symlink_metadata(&resolved).is_ok() {
+            resolved = dunce::canonicalize(&resolved)?;
+        }
+    }
+    Ok(resolved)
+}
+
 pub fn resolve_reference(root: &Path, working_dir: &Path, path: &str) -> Result<PathBuf> {
     if let Ok(path) = resolve_path(root, working_dir, path) {
         return Ok(path);
@@ -307,22 +321,16 @@ pub fn resolve_reference(root: &Path, working_dir: &Path, path: &str) -> Result<
     {
         bail!("Unsupported file reference");
     }
-    let candidate = lexical(&working_dir.join(path));
-    if !candidate.starts_with(root) {
+    // Preserve a missing reference without granting access. A deleted
+    // checkout keeps its references for replay under the same rule.
+    let root = resolve_existing(Path::new(""), root)?;
+    let working_dir = resolve_existing(Path::new(""), working_dir)?;
+    let candidate = resolve_existing(&working_dir, Path::new(path))?;
+    if candidate == root {
+        bail!("Not a regular file");
+    }
+    if !candidate.starts_with(&root) {
         bail!("File is outside workspace");
-    }
-    // Preserve a missing reference without granting access. Existing symlinks,
-    // including dangling ones, must still pass canonical containment.
-    let mut ancestor = candidate.as_path();
-    while ancestor != root && std::fs::symlink_metadata(ancestor).is_err() {
-        ancestor = ancestor.parent().context("Invalid file reference")?;
-    }
-    if ancestor.exists() || std::fs::symlink_metadata(ancestor).is_ok() {
-        let canonical = dunce::canonicalize(ancestor)?;
-        let root = dunce::canonicalize(root)?;
-        if !canonical.starts_with(root) {
-            bail!("File is outside workspace");
-        }
     }
     Ok(candidate)
 }
@@ -993,7 +1001,12 @@ impl ArtifactObserver {
     /// dropped silently.
     fn attachment(&mut self, raw: &str) -> Option<PathBuf> {
         resolve_reference(&self.root, &self.working_dir, raw)
-            .inspect_err(|error| self.warn(&format!("Attachment not registered: {raw} ({error})")))
+            .inspect_err(|error| {
+                // Bounded like the artifact list itself.
+                if self.manifest.list.warnings.len() < MAX_ARTIFACTS {
+                    self.warn(&format!("Attachment not registered: {raw} ({error})"));
+                }
+            })
             .ok()
     }
 
@@ -1868,18 +1881,46 @@ mod tests {
             resolve_reference(&root, &repo, "src/../../.vibe-scratch/later.md").unwrap(),
             root.join(".vibe-scratch/later.md")
         );
-        for escape in ["../../etc/passwd", "../../outside/later.md", "../.."] {
+        // An absolute path through a symlinked prefix (macOS /var) still matches.
+        let written = dir.path().join(".vibe-scratch/later.md");
+        assert_eq!(
+            resolve_reference(&root, &repo, written.to_str().unwrap()).unwrap(),
+            root.join(".vibe-scratch/later.md")
+        );
+        // A gone checkout keeps its references for replay, also when its
+        // path runs through a symlink (macOS /var) and the reference is absolute.
+        let gone = dir.path().join("gone");
+        assert_eq!(
+            resolve_reference(&gone, &gone.join("repo"), "../.vibe-scratch/x.md").unwrap(),
+            root.join("gone/.vibe-scratch/x.md")
+        );
+        let written = gone.join("repo/out.md");
+        assert_eq!(
+            resolve_reference(&gone, &gone.join("repo"), written.to_str().unwrap()).unwrap(),
+            root.join("gone/repo/out.md")
+        );
+        for escape in ["../../etc/passwd", "../../outside/later.md", "../..", ".."] {
             assert!(resolve_path(&root, &repo, escape).is_err(), "{escape}");
             assert!(resolve_reference(&root, &repo, escape).is_err(), "{escape}");
         }
         #[cfg(unix)]
         {
+            // `..` after a symlink leaves its target, as the OS would.
+            std::fs::create_dir_all(root.join("out/sub")).unwrap();
+            std::os::unix::fs::symlink(root.join("out/sub"), repo.join("dist")).unwrap();
+            assert_eq!(
+                resolve_reference(&root, &repo, "dist/../report.html").unwrap(),
+                root.join("out/report.html")
+            );
             let outside = tempfile::tempdir().unwrap();
             std::fs::write(outside.path().join("secret"), "synthetic").unwrap();
+            std::fs::create_dir(outside.path().join("sub")).unwrap();
             std::os::unix::fs::symlink(outside.path(), root.join(".vibe-scratch/out")).unwrap();
+            std::os::unix::fs::symlink(outside.path().join("sub"), repo.join("deep")).unwrap();
             for escape in [
                 "../.vibe-scratch/out/secret",
                 "../.vibe-scratch/out/later.md",
+                "deep/../secret",
             ] {
                 assert!(resolve_path(&root, &repo, escape).is_err(), "{escape}");
                 assert!(resolve_reference(&root, &repo, escape).is_err(), "{escape}");
@@ -1927,6 +1968,9 @@ mod tests {
             manifest.list.warnings,
             ["Attachment not registered: ../../etc/passwd (File is outside workspace)"]
         );
+        tokio::fs::remove_dir_all(utils::execution_logs::process_logs_session_dir(session))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

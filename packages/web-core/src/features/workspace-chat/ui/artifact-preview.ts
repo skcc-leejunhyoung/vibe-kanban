@@ -383,6 +383,21 @@ export function splitArtifactSegments(content: string): ArtifactSegment[] {
 }
 
 /**
+ * Why an attachment line was not registered, from the execution's warnings
+ * (written by artifacts.rs `ArtifactObserver::attachment`).
+ */
+export function segmentRejection(
+  segment: ArtifactSegment,
+  warnings: string[]
+): string | undefined {
+  if (segment.kind !== 'file') return undefined;
+  const prefix = `Attachment not registered: ${segment.path} (`;
+  return warnings
+    .find((warning) => warning.startsWith(prefix) && warning.endsWith(')'))
+    ?.slice(prefix.length, -1);
+}
+
+/**
  * The registered artifact a segment stands for, if the execution has one.
  * Inline block names restart in every message, so fences only match `owned`,
  * the artifacts bound to this entry. File and URL ids are execution-wide.

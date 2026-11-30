@@ -784,6 +784,7 @@
   },
   "artifacts": {
     "subagent": "Preserved subagent result",
+    "notAttached": "Not attached: {{reason}}",
     "changed": "This file changed while loading. Close the preview and open the latest version.",
     "loading": "Loading artifact…",
     "binary": "Binary file. Use Download to open the original.",

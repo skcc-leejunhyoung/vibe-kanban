@@ -49,6 +49,7 @@ import { drawerArtifactId } from '@/shared/lib/drawer';
 import {
   type ArtifactSegment,
   findSegmentArtifact,
+  segmentRejection,
   splitArtifactSegments,
   subagentScope,
 } from './artifact-preview';
@@ -131,6 +132,8 @@ type StatusBlockSegment = Extract<ArtifactSegment, { kind: 'status' }>;
 type PlacedSegment = {
   segment: ArtifactSegment;
   artifact?: ArtifactReference;
+  /** Why the line's file was not attached, when the backend said so. */
+  rejected?: string;
 };
 
 type FileEditAction = Extract<ActionType, { action: 'file_edit' }>;
@@ -1135,6 +1138,7 @@ function AssistantMessageEntry({
   executionProcessId: string;
   archived: boolean;
 }) {
+  const { t } = useTranslation('common');
   const hostId = useHostId();
   // A block left open by a killed or finished process, or by a message the
   // agent moved on from, is not being written. The chip is dated by its
@@ -1152,8 +1156,9 @@ function AssistantMessageEntry({
     | ArtifactReference
     | StatusBlockSegment
     | { kind: 'managed'; id: string }
+    | { kind: 'rejected'; reason: string }
   )[] = [];
-  for (const { segment, artifact } of segments) {
+  for (const { segment, artifact, rejected } of segments) {
     const managed =
       segment.kind === 'file' ? drawerArtifactId(segment.path) : null;
     if (managed && workspaceId && sessionId) {
@@ -1173,6 +1178,7 @@ function AssistantMessageEntry({
     const last = parts.at(-1);
     if (typeof last === 'string') parts[parts.length - 1] = `${last}\n${text}`;
     else parts.push(text);
+    if (rejected) parts.push({ kind: 'rejected', reason: rejected });
   }
   return (
     <ChatAssistantMessage
@@ -1199,6 +1205,10 @@ function AssistantMessageEntry({
               hostId={hostId}
               archived={archived}
             />
+          ) : 'kind' in part && part.kind === 'rejected' ? (
+            <p key={index} role="status" className="text-low text-sm">
+              {t('artifacts.notAttached', { reason: part.reason })}
+            </p>
           ) : 'kind' in part ? (
             // An empty block (a fence just opened) says nothing yet.
             part.text ? (
@@ -2012,10 +2022,12 @@ const DisplayConversationEntrySpaced = (props: Props) => {
       entryContent === undefined ? [] : splitArtifactSegments(entryContent),
     [entryContent]
   );
-  const placed = segments.map((segment) => ({
-    segment,
-    artifact: findSegmentArtifact(segment, all, owned),
-  }));
+  const warnings = artifacts.data?.warnings ?? [];
+  const placed = segments.map((segment) => {
+    const artifact = findSegmentArtifact(segment, all, owned);
+    const rejected = artifact ? undefined : segmentRejection(segment, warnings);
+    return { segment, artifact, rejected };
+  });
   // The message body renders these at their attachment line already.
   const consumed = new Set(placed.map(({ artifact }) => artifact?.id));
   const matching = owned.filter((artifact) => !consumed.has(artifact.id));

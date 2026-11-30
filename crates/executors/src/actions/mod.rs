@@ -225,7 +225,8 @@ const CLI_REMINDER: &str = " [CLI] The `vk` command on PATH reads and controls V
 const ARTIFACT_INSTRUCTIONS: &str = "[Artifacts]\n\
              Only attach deliverables you intentionally want the user to preview or download. \
              On its own line, use [Title](relative/path \"vibe-artifact\"). \
-             Paths are relative to your working directory or absolute, and must remain inside the workspace. \
+             Paths are relative to your working directory or absolute, and must remain inside the workspace; \
+             wrap a path that contains spaces in angle brackets: [Title](<my file.png> \"vibe-artifact\"). \
              For inline HTML, SVG or Mermaid, add vibe-artifact after the code fence language \
              (for example: ```mermaid vibe-artifact). \
              Vibe renders attached HTML directly in an interactive, sandboxed chat preview, \
