@@ -80,9 +80,8 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
-/// Paths whose events can change a dependency, even one that does not exist
-/// yet: as written (a symlink may be replaced) and as resolved.
-fn dependency_paths(path: &Path) -> Vec<PathBuf> {
+/// `path` with `.` and `..` applied to the components as written.
+fn lexical(path: &Path) -> PathBuf {
     let mut written = PathBuf::new();
     for component in path.components() {
         match component {
@@ -93,6 +92,13 @@ fn dependency_paths(path: &Path) -> Vec<PathBuf> {
             component => written.push(component),
         }
     }
+    written
+}
+
+/// Paths whose events can change a dependency, even one that does not exist
+/// yet: as written (a symlink may be replaced) and as resolved.
+fn dependency_paths(path: &Path) -> Vec<PathBuf> {
+    let written = lexical(path);
     let resolved = dunce::canonicalize(&written).ok().or_else(|| {
         let parent = dunce::canonicalize(written.parent()?).ok()?;
         Some(parent.join(written.file_name()?))
@@ -264,7 +270,9 @@ pub async fn seal_interrupted(manifest: &mut ArtifactManifest) -> Result<()> {
 }
 
 /// Absolute paths are accepted only under this workspace. Every reference is
-/// canonicalized, including the session working directory and symlink targets.
+/// canonicalized, including the session working directory and symlink targets,
+/// so `..` may name a sibling of the working directory such as the scratch
+/// folder but never anything outside the workspace.
 pub fn resolve_path(root: &Path, working_dir: &Path, path: &str) -> Result<PathBuf> {
     if path.contains('\0')
         || path.contains('\\')
@@ -272,13 +280,6 @@ pub fn resolve_path(root: &Path, working_dir: &Path, path: &str) -> Result<PathB
         || path.starts_with("data:")
     {
         bail!("Unsupported file reference");
-    }
-    let path = Path::new(path);
-    if path
-        .components()
-        .any(|part| matches!(part, Component::ParentDir))
-    {
-        bail!("Parent traversal is not allowed");
     }
     let root = dunce::canonicalize(root)?;
     let working_dir = dunce::canonicalize(working_dir)?;
@@ -306,14 +307,7 @@ pub fn resolve_reference(root: &Path, working_dir: &Path, path: &str) -> Result<
     {
         bail!("Unsupported file reference");
     }
-    let reference = Path::new(path);
-    if reference
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
-        bail!("Parent traversal is not allowed");
-    }
-    let candidate = working_dir.join(reference);
+    let candidate = lexical(&working_dir.join(path));
     if !candidate.starts_with(root) {
         bail!("File is outside workspace");
     }
@@ -954,8 +948,8 @@ impl ArtifactObserver {
             if super::drawer_artifacts::is_link(&raw) {
                 continue;
             }
-            match resolve_reference(&self.root, &self.working_dir, &raw) {
-                Ok(path) if path.is_file() => {
+            match self.attachment(&raw) {
+                Some(path) if path.is_file() => {
                     if let Ok(relative) = path.strip_prefix(&self.root) {
                         outcome
                             .files
@@ -993,6 +987,14 @@ impl ArtifactObserver {
             let _ = tokio::fs::remove_file(&path).await;
         }
         outcome
+    }
+
+    /// Resolve an attachment line's path; a rejected one is reported, never
+    /// dropped silently.
+    fn attachment(&mut self, raw: &str) -> Option<PathBuf> {
+        resolve_reference(&self.root, &self.working_dir, raw)
+            .inspect_err(|error| self.warn(&format!("Attachment not registered: {raw} ({error})")))
+            .ok()
     }
 
     fn warn(&mut self, message: &str) {
@@ -1162,7 +1164,7 @@ impl ArtifactObserver {
                     if super::drawer_artifacts::is_link(&path) {
                         continue;
                     }
-                    if let Ok(path) = resolve_reference(&self.root, &self.working_dir, &path) {
+                    if let Some(path) = self.attachment(&path) {
                         self.add_file(
                             path,
                             u32::try_from(index).ok(),
@@ -1848,6 +1850,83 @@ mod tests {
             assert!(resolve_path(&root, &root, "escape.html").is_err());
             assert!(resolve_reference(&root, &root, "escape.html").is_err());
         }
+    }
+
+    #[test]
+    fn scratch_beside_the_working_dir_resolves_but_escapes_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(root.join(".vibe-scratch/qr")).unwrap();
+        let scratch = root.join(".vibe-scratch/qr/a.png");
+        std::fs::write(&scratch, "png").unwrap();
+        let link = "../.vibe-scratch/qr/a.png";
+        assert_eq!(resolve_path(&root, &repo, link).unwrap(), scratch);
+        assert_eq!(resolve_reference(&root, &repo, link).unwrap(), scratch);
+        assert_eq!(
+            resolve_reference(&root, &repo, "src/../../.vibe-scratch/later.md").unwrap(),
+            root.join(".vibe-scratch/later.md")
+        );
+        for escape in ["../../etc/passwd", "../../outside/later.md", "../.."] {
+            assert!(resolve_path(&root, &repo, escape).is_err(), "{escape}");
+            assert!(resolve_reference(&root, &repo, escape).is_err(), "{escape}");
+        }
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("secret"), "synthetic").unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join(".vibe-scratch/out")).unwrap();
+            for escape in [
+                "../.vibe-scratch/out/secret",
+                "../.vibe-scratch/out/later.md",
+            ] {
+                assert!(resolve_path(&root, &repo, escape).is_err(), "{escape}");
+                assert!(resolve_reference(&root, &repo, escape).is_err(), "{escape}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn scratch_attachment_registers_and_rejected_lines_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("repo")).unwrap();
+        std::fs::create_dir_all(root.join(".vibe-scratch/qr")).unwrap();
+        std::fs::write(root.join(".vibe-scratch/qr/a.png"), "png").unwrap();
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let (session, execution) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut observer = ArtifactObserver::start(
+            root.clone(),
+            root.join("repo"),
+            Uuid::new_v4(),
+            session,
+            execution,
+            FileService::new(pool).unwrap(),
+        )
+        .await
+        .unwrap();
+        let entry = NormalizedEntry {
+            timestamp: None,
+            metadata: None,
+            content: "[QR](../.vibe-scratch/qr/a.png \"vibe-artifact\")\n\
+                      [Escape](../../etc/passwd \"vibe-artifact\")"
+                .into(),
+            entry_type: NormalizedEntryType::AssistantMessage,
+        };
+        observer.observe_entry(0, &entry).await;
+        observer.tick(true).await.unwrap();
+        let manifest = load(session, execution).await.unwrap().unwrap();
+        let [artifact] = manifest.list.artifacts.as_slice() else {
+            panic!("{:?}", manifest.list.artifacts);
+        };
+        assert_eq!(artifact.path.as_deref(), Some(".vibe-scratch/qr/a.png"));
+        assert_eq!(artifact.status, ArtifactStatus::Ready);
+        assert_eq!(
+            manifest.list.warnings,
+            ["Attachment not registered: ../../etc/passwd (File is outside workspace)"]
+        );
     }
 
     #[tokio::test]

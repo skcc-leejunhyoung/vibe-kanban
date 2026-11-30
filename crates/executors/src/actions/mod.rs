@@ -225,7 +225,7 @@ const CLI_REMINDER: &str = " [CLI] The `vk` command on PATH reads and controls V
 const ARTIFACT_INSTRUCTIONS: &str = "[Artifacts]\n\
              Only attach deliverables you intentionally want the user to preview or download. \
              On its own line, use [Title](relative/path \"vibe-artifact\"). \
-             Paths are relative to your working directory and must remain inside the workspace. \
+             Paths are relative to your working directory or absolute, and must remain inside the workspace. \
              For inline HTML, SVG or Mermaid, add vibe-artifact after the code fence language \
              (for example: ```mermaid vibe-artifact). \
              Vibe renders attached HTML directly in an interactive, sandboxed chat preview, \
@@ -271,7 +271,8 @@ const ARTIFACT_INSTRUCTIONS: &str = "[Artifacts]\n\
              \n\
              [Scratch]\n\
              Files you need but must not commit (evidence, logs, intermediate data, one-off \
-             scripts) go in $VK_SCRATCH_DIR when it is set; otherwise keep them outside the repository.";
+             scripts) go in $VK_SCRATCH_DIR when it is set; otherwise keep them outside the repository. \
+             Attach a scratch file by its absolute path.";
 
 const CLI_INSTRUCTIONS: &str = "\n\n[CLI]\n\
              The `vk` command on PATH gives you Vibe Kanban itself: workspaces, sessions and \
@@ -311,7 +312,7 @@ mod tests {
         assert!(reminder.contains("use it for files you must not commit"));
         let instructions = with_cli(ARTIFACT_INSTRUCTIONS, CLI_INSTRUCTIONS, true);
         assert!(instructions.contains("follows the block.\n\n[Scratch]\nFiles you need"));
-        assert!(instructions.contains("outside the repository.\n\n[CLI]\nThe `vk` command"));
+        assert!(instructions.contains("by its absolute path.\n\n[CLI]\nThe `vk` command"));
         assert!(!with_cli(ARTIFACT_INSTRUCTIONS, CLI_INSTRUCTIONS, false).contains("[CLI]"));
     }
 
