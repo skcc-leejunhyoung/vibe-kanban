@@ -1,25 +1,129 @@
 import { useTranslation } from 'react-i18next';
 import { PrimaryButton } from '@vibe/ui/components/PrimaryButton';
 import type { AutomationConnector } from '@/shared/lib/automationWorker';
+import { SettingsField, SettingsSelect } from './SettingsComponents';
+
+export function normalizeReviewProjectMap(
+  raw: unknown
+): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw).map(([key, id]) => [
+      key.trim().toLowerCase(),
+      String(id),
+    ])
+  );
+}
+
+// Mirrors the worker's `reviewProjectMap`: an exact repository beats its
+// `owner/*` pattern.
+export function githubReviewProjectId(
+  map: Record<string, string>,
+  repository: string
+): string | undefined {
+  const name = repository.toLowerCase();
+  return map[name] ?? map[`${name.split('/')[0]}/*`];
+}
+
+// One `owner/*` row per owner, followed by that owner's repositories.
+export function githubReviewProjectRows(repositories: string[]): string[] {
+  const names = [...new Set(repositories.map((repo) => repo.toLowerCase()))];
+  const owners = [...new Set(names.map((repo) => repo.split('/')[0]))];
+  return owners.flatMap((owner) => [
+    `${owner}/*`,
+    ...names.filter((repo) => repo.startsWith(`${owner}/`)),
+  ]);
+}
+
+export function GithubReviewProjectFields({
+  repositories,
+  value,
+  projects,
+  onChange,
+}: {
+  repositories: string[];
+  value: Record<string, string>;
+  projects: { id: string; name: string }[];
+  onChange: (value: Record<string, string>) => void;
+}) {
+  const { t } = useTranslation('settings');
+  const rows = githubReviewProjectRows(repositories);
+  if (!rows.length) return null;
+  const options = [
+    {
+      value: '',
+      label: t(
+        'settings.automation.reviewProjectDefault',
+        'Default destination project'
+      ),
+    },
+    ...projects.map((project) => ({ value: project.id, label: project.name })),
+    // Keep a mapped project visible even if it is not listed for this account.
+    ...[...new Set(Object.values(value))]
+      .filter((id) => !projects.some((project) => project.id === id))
+      .map((id) => ({ value: id, label: id })),
+  ];
+  return (
+    <SettingsField
+      label={t(
+        'settings.automation.reviewProjects',
+        'Review issue project per repository'
+      )}
+      description={t(
+        'settings.automation.reviewProjectsHelp',
+        'A repository uses its own choice, else its owner/* choice, else the default destination project.'
+      )}
+    >
+      <div className="space-y-2">
+        {rows.map((row) => (
+          <div
+            key={row}
+            className="grid grid-cols-1 items-center gap-2 sm:grid-cols-2"
+          >
+            <span className="text-sm text-normal">{row}</span>
+            <SettingsSelect
+              value={value[row] ?? ''}
+              options={options}
+              onChange={(projectId) => {
+                const next = { ...value };
+                if (projectId) next[row] = projectId;
+                else delete next[row];
+                onChange(next);
+              }}
+            />
+          </div>
+        ))}
+      </div>
+    </SettingsField>
+  );
+}
 
 export function GithubReviewScope({
   connector: c,
   workerEnabled,
   busy,
   onEdit,
+  projectNames = {},
 }: {
   connector: AutomationConnector;
   workerEnabled: boolean;
   busy: boolean;
   onEdit: (connector: AutomationConnector) => void;
+  projectNames?: Record<string, string>;
 }) {
   const { t } = useTranslation('settings');
   const configured = Array.isArray(c.config.reviewRepositories)
     ? c.config.reviewRepositories.map(String)
     : [];
-  const repositories = configured.length
-    ? configured
-    : [`${c.config.owner}/${c.config.repo}`];
+  const projectMap = normalizeReviewProjectMap(c.config.reviewProjectMap);
+  const repositories = (
+    configured.length ? configured : [`${c.config.owner}/${c.config.repo}`]
+  ).map((repo) => {
+    const projectId = githubReviewProjectId(projectMap, repo);
+    return projectId
+      ? `${repo} → ${projectNames[projectId] ?? projectId}`
+      : repo;
+  });
   const reconciliation = c.config.reviewPrReconciliation as
     | {
         checkedAt: string;

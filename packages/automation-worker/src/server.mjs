@@ -10,6 +10,8 @@ import {
 } from './autopilot-reconcile.mjs';
 import {
   githubReviewRepositories,
+  githubReviewProjectMap,
+  githubReviewProjectId,
   githubReviewIssueId,
   githubReviewRuleVersion,
   searchGithubPrs,
@@ -1048,7 +1050,10 @@ function sendState(res) {
 }
 
 async function upsertConnector(connector) {
-  if (connector.type === 'github') githubReviewRepositories(connector.config);
+  if (connector.type === 'github') {
+    githubReviewRepositories(connector.config);
+    githubReviewProjectMap(connector.config);
+  }
   const previous = state.connectors.find((item) => item.id === connector.id);
   if (previous) {
     preserveMaskedSecrets(previous.config, connector.config);
@@ -1089,7 +1094,10 @@ async function applyConnectorPatch(connector, patch) {
     const prev = connector.config;
     preserveMissingRuntimeConfig(prev, next);
     preserveMaskedSecrets(prev, next);
-    if (connector.type === 'github') githubReviewRepositories(next);
+    if (connector.type === 'github') {
+      githubReviewRepositories(next);
+      githubReviewProjectMap(next);
+    }
     await preserveGithubActivityConfig(connector, { ...connector, config: next });
     connector.config = next;
   }
@@ -1141,6 +1149,7 @@ async function preserveGithubActivityConfig(previous, connector) {
     if (sameSource && prev[key] !== undefined) next[key] = prev[key];
     else delete next[key];
   }
+  if (sameSource) startNewlyScopedGithubActivity(prev, next);
   const oldPrimary = `${prev.owner}/${prev.repo}`.toLowerCase();
   const newPrimary = `${next.owner}/${next.repo}`.toLowerCase();
   if (sameSource && oldPrimary !== newPrimary) {
@@ -1165,6 +1174,38 @@ async function preserveGithubActivityConfig(previous, connector) {
     next.prActivityDiscovery = null;
     delete next.prCommentErrors;
   }
+}
+
+// A repository entering the explicit activity scope starts where collection
+// stands, not at its history: from the automatic collection's last poll when
+// switching from automatic, else now. Delivered IDs are kept.
+function startNewlyScopedGithubActivity(prev, next) {
+  const scope = (config) =>
+    config.reviewRepositories?.length
+      ? new Set([
+          `${config.owner}/${config.repo}`.toLowerCase(),
+          ...(config.reviewPrs ? githubReviewRepositories(config) : []),
+        ])
+      : new Set();
+  const before = scope(prev);
+  const added = [...scope(next)].filter((repository) => !before.has(repository));
+  if (!added.length) return;
+  const automatic =
+    !before.size && normalizeOptionalTimestamp(next.prActivityDiscovery?.cursorTs);
+  const start = automatic || new Date().toISOString();
+  // Keep the automatic poll's overlap: its search can lag behind comments.
+  const floor = automatic
+    ? new Date(Date.parse(automatic) - GITHUB_ACTIVITY_OVERLAP_MS).toISOString()
+    : start;
+  const cursors = { ...next.prCommentCursors };
+  for (const repository of added) {
+    cursors[repository] = {
+      cursorTs: start,
+      startedAt: floor,
+      seenIds: githubScopedActivityState(next, repository).seenIds || [],
+    };
+  }
+  next.prCommentCursors = cursors;
 }
 
 async function moveGithubActivityRepository(config, oldPrimary, newPrimary) {
@@ -2862,6 +2903,15 @@ function undeliveredGithubReviewRules(source, pr) {
   );
 }
 
+// A PR's review issue belongs in the source's per-repository project, else the
+// destination's own project.
+function githubReviewProjectFor(source, target, repository) {
+  return (
+    (source && githubReviewProjectId(source.config, repository)) ||
+    target.config.projectId
+  );
+}
+
 async function reconcileGithubReviewTargets(source, pr) {
   const key = githubIssueLinkKey(pr);
   const entries = Object.values(source.config.reviewPrTargets?.[key] || {});
@@ -2873,7 +2923,10 @@ async function reconcileGithubReviewTargets(source, pr) {
     const target = state.connectors.find(
       (target) => target.id === entry.connectorId
     );
-    if (target?.config.projectId !== entry.projectId) {
+    if (
+      !target ||
+      githubReviewProjectFor(source, target, pr.repository) !== entry.projectId
+    ) {
       delete source.config.reviewPrRuleReceipts?.[`${key}:${entry.ruleId}`];
       if (target?.config.reviewPrIssueMap?.[pr.html_url] === entry.issueId)
         delete target.config.reviewPrIssueMap[pr.html_url];
@@ -2883,11 +2936,12 @@ async function reconcileGithubReviewTargets(source, pr) {
     }
     try {
       if (!target.enabled) throw new Error('Review destination is disabled');
-      await ensureGithubReviewIssueReady(target, entry.issueId, {
-        ...pr,
-        repo: pr.repository,
-        url: pr.html_url,
-      });
+      await ensureGithubReviewIssueReady(
+        target,
+        entry.issueId,
+        { ...pr, repo: pr.repository, url: pr.html_url },
+        entry.projectId
+      );
       targets.push({ ...entry, ready: true });
     } catch (error) {
       targets.push({ ...entry, ready: false, error: errorMessage(error) });
@@ -2903,7 +2957,11 @@ async function reconcileGithubReviewTargets(source, pr) {
   };
 }
 
-async function getGithubReviewIssue(connector, issueId) {
+async function getGithubReviewIssue(
+  connector,
+  issueId,
+  projectId = connector.config.projectId
+) {
   if (!issueId) return null;
   let issue;
   try {
@@ -2917,15 +2975,13 @@ async function getGithubReviewIssue(connector, issueId) {
     if (error.status === 404) return null;
     throw error;
   }
-  return issue?.project_id === connector.config.projectId ? issue : null;
+  return issue?.project_id === projectId ? issue : null;
 }
 
-async function findGithubReviewIssue(connector, event) {
-  const link = await findPullRequestLinkByUrl(
-    connector,
-    event.url,
-    connector.config.projectId
-  );
+// Every id this PR's review issue has had — including one created in another
+// project and then moved — is adopted if it is now in `projectId`.
+async function findGithubReviewIssue(connector, event, projectId, source) {
+  const link = await findPullRequestLinkByUrl(connector, event.url, projectId);
   const key = githubIssueLinkKey({
     repository: event.repo,
     number: event.number,
@@ -2936,17 +2992,45 @@ async function findGithubReviewIssue(connector, event) {
     Object.entries(connector.config.issueMap || {}).find(
       ([sourceKey]) => sourceKey.toLowerCase() === key
     )?.[1],
+    githubReviewIssueId(projectId, event.url),
     githubReviewIssueId(connector.config.projectId, event.url),
+    ...Object.values(source?.config.reviewPrTargets?.[key] || {}).map(
+      (entry) => entry.issueId
+    ),
   ]);
   for (const id of ids) {
-    const issue = await getGithubReviewIssue(connector, id);
+    const issue = await getGithubReviewIssue(connector, id, projectId);
     if (issue) return issue;
   }
   return null;
 }
 
-async function ensureGithubReviewIssueReady(connector, issueId, event) {
-  const issue = await getGithubReviewIssue(connector, issueId);
+// Statuses are per project. Review issues start in "To do", the only status
+// whose review tag notifies.
+async function githubReviewStatusId(connector, projectId) {
+  const body = await vibeApi(
+    connector,
+    'GET',
+    `/v1/project_statuses?project_id=${encodeURIComponent(projectId)}`
+  );
+  const statuses = (body?.project_statuses || [])
+    .filter((status) => !status.hidden)
+    .sort((a, b) => a.sort_order - b.sort_order);
+  const status =
+    statuses.find((status) => status.name.trim().toLowerCase() === 'to do') ||
+    statuses[0];
+  if (!status)
+    throw new Error(`Review project ${projectId} has no visible status`);
+  return status.id;
+}
+
+async function ensureGithubReviewIssueReady(
+  connector,
+  issueId,
+  event,
+  projectId = connector.config.projectId
+) {
+  const issue = await getGithubReviewIssue(connector, issueId, projectId);
   if (!issue)
     throw new Error(
       `Review issue is missing from destination project: ${issueId}`
@@ -2976,12 +3060,9 @@ async function ensureGithubReviewIssueReady(connector, issueId, event) {
   // normally follows within this call; if it fails, this throws, the PR stays
   // missing and the next poll retries the link (the tag is not re-attached).
   // Until then the notification can arrive before the PR link exists.
-  const tagId = await resolveVibeTag(
-    connector,
-    connector.config.projectId,
-    'review'
-  );
-  if (!tagId) throw new Error('Review tag could not be resolved');
+  const tagId = await resolveVibeTag(connector, projectId, 'review');
+  if (!tagId)
+    throw new Error(`Review tag could not be resolved in project ${projectId}`);
   const tags = await vibeApi(
     connector,
     'GET',
@@ -2991,15 +3072,11 @@ async function ensureGithubReviewIssueReady(connector, issueId, event) {
     try {
       await attachVibeTag(connector, issueId, tagId);
     } catch (error) {
-      delete connector.config.tagMap?.[`${connector.config.projectId}:review`];
+      delete connector.config.tagMap?.[`${projectId}:review`];
       throw error;
     }
   }
-  const link = await findPullRequestLinkByUrl(
-    connector,
-    event.url,
-    connector.config.projectId
-  );
+  const link = await findPullRequestLinkByUrl(connector, event.url, projectId);
   if (link?.issue_id !== issueId) {
     await vibeApi(connector, 'POST', '/v1/pull_request_issues', {
       issue_id: issueId,
@@ -6438,10 +6515,18 @@ async function createVibeIssue(connectorId, input, event, rule) {
     throw new Error('Vibe baseUrl, projectId, and statusId are required');
   }
 
-  const reviewIssue =
+  const source =
+    event.type === 'pr' &&
+    state.connectors.find(
+      (source) => source.id === event.connectorId && source.type === 'github'
+    );
+  const reviewProjectId =
     event.type === 'pr' && event.url
-      ? await findGithubReviewIssue(connector, event)
+      ? githubReviewProjectFor(source, connector, event.repo)
       : null;
+  const reviewIssue = reviewProjectId
+    ? await findGithubReviewIssue(connector, event, reviewProjectId, source)
+    : null;
 
   // A GitHub issue linked from Vibe (create/existing mode) never enters the
   // poll's seen sets, so once the user is assigned it looks new. Links are
@@ -6535,14 +6620,22 @@ async function createVibeIssue(connectorId, input, event, rule) {
   let body;
   if (reviewIssue) body = { data: reviewIssue };
   else if (event.type === 'pr') {
-    payload.id = githubReviewIssueId(config.projectId, event.url);
+    if (reviewProjectId && reviewProjectId !== config.projectId) {
+      payload.project_id = reviewProjectId;
+      payload.status_id = await githubReviewStatusId(connector, reviewProjectId);
+    }
+    payload.id = githubReviewIssueId(payload.project_id, event.url);
     try {
       body = await postVibeIssue(connector, payload, {
         ...event,
         idempotencyKey: undefined,
       });
     } catch (error) {
-      const existing = await getGithubReviewIssue(connector, payload.id);
+      const existing = await getGithubReviewIssue(
+        connector,
+        payload.id,
+        payload.project_id
+      );
       if (!existing) throw error;
       body = { data: existing };
     }
@@ -6554,9 +6647,7 @@ async function createVibeIssue(connectorId, input, event, rule) {
   }
   if (event.type === 'pr' && createdId) {
     (config.reviewPrIssueMap ||= {})[event.url] = createdId;
-    const source = state.connectors.find(
-      (source) => source.id === event.connectorId && source.type === 'github'
-    );
+    const projectId = reviewProjectId || config.projectId;
     if (source) {
       const key = githubIssueLinkKey({
         repository: event.repo,
@@ -6567,16 +6658,16 @@ async function createVibeIssue(connectorId, input, event, rule) {
         ruleId: rule.id,
         ruleVersion: githubReviewRuleVersion(rule),
         connectorId: connector.id,
-        projectId: config.projectId,
+        projectId,
         issueId: createdId,
       };
     }
     await persistState();
-    await ensureGithubReviewIssueReady(connector, createdId, event);
+    await ensureGithubReviewIssueReady(connector, createdId, event, projectId);
     for (const name of (input.tags || []).filter(
       (name) => name && name !== 'review'
     )) {
-      const tagId = await resolveVibeTag(connector, config.projectId, name);
+      const tagId = await resolveVibeTag(connector, projectId, name);
       if (tagId) await attachVibeTag(connector, createdId, tagId);
     }
     return body;

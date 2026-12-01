@@ -6,7 +6,12 @@ import { I18nextProvider } from 'react-i18next';
 import en from '@/i18n/locales/en/settings.json';
 import ko from '@/i18n/locales/ko/settings.json';
 import type { AutomationConnector } from '@/shared/lib/automationWorker';
-import { GithubReviewScope } from './GithubReviewScope';
+import {
+  GithubReviewScope,
+  githubReviewProjectId,
+  githubReviewProjectRows,
+  normalizeReviewProjectMap,
+} from './GithubReviewScope';
 
 const i18n = createInstance();
 beforeAll(async () => {
@@ -120,4 +125,29 @@ test('keeps primary review imports and shows automatic activity for an empty sco
   expect(html).toContain('연결된 GitHub 계정의 관련 PR을 자동으로 찾습니다.');
   expect(html).toContain('목록 밖 저장소의 리뷰 요청은 감시하지 않습니다.');
   expect(html).toContain('감시 저장소 편집');
+});
+
+test('review project rows group owners and resolve exact names before owner patterns', () => {
+  expect(
+    githubReviewProjectRows(['Example/App', 'other/tool', 'example/search'])
+  ).toEqual([
+    'example/*',
+    'example/app',
+    'example/search',
+    'other/*',
+    'other/tool',
+  ]);
+  const map = normalizeReviewProjectMap({
+    'Example/*': 'project-a',
+    'example/search': 'project-b',
+  });
+  expect(githubReviewProjectId(map, 'example/app')).toBe('project-a');
+  expect(githubReviewProjectId(map, 'Example/Search')).toBe('project-b');
+  expect(githubReviewProjectId(map, 'other/tool')).toBeUndefined();
+  const html = render({
+    ...connector,
+    config: { ...connector.config, reviewProjectMap: map },
+  });
+  expect(html).toContain('example/app → project-a');
+  expect(html).toContain('example/search → project-b');
 });

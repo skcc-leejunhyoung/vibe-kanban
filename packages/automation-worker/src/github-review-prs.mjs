@@ -33,6 +33,37 @@ export function githubReviewRepositories(config) {
   ];
 }
 
+// `reviewProjectMap`: `owner/repo` or `owner/*` → Vibe project id for that
+// repository's review issues. Unmapped repositories use the destination's
+// own project. An exact repository beats its owner pattern.
+export function githubReviewProjectMap(config) {
+  const map = config.reviewProjectMap;
+  if (map === undefined || map === null) return {};
+  if (typeof map !== 'object' || Array.isArray(map))
+    throw new Error('reviewProjectMap must map owner/repo or owner/* to a project id');
+  const normalized = {};
+  for (const [key, projectId] of Object.entries(map)) {
+    const name = key.trim().toLowerCase();
+    if (
+      !/^[a-z0-9_-]+\/(?:\*|[a-z0-9_.-]+)$/.test(name) ||
+      ['.', '..'].includes(name.split('/')[1]) ||
+      typeof projectId !== 'string' ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(projectId.trim())
+    )
+      throw new Error(
+        `reviewProjectMap entry ${key} must map owner/repo or owner/* to a project id`
+      );
+    normalized[name] = projectId.trim().toLowerCase();
+  }
+  return normalized;
+}
+
+export function githubReviewProjectId(config, repository) {
+  const map = githubReviewProjectMap(config);
+  const name = String(repository).toLowerCase();
+  return map[name] || map[`${name.split('/')[0]}/*`] || null;
+}
+
 export async function searchGithubPrs({
   fetchImpl,
   apiBase,

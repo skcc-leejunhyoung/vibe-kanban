@@ -5,6 +5,8 @@ import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import {
   githubReviewRepositories,
+  githubReviewProjectMap,
+  githubReviewProjectId,
   searchGithubPrs,
   reconcileGithubReviewPrs,
   githubReviewIssueId,
@@ -48,7 +50,7 @@ function connectorSettings(h) {
     ...[
       "applyConnectorPatch", "upsertConnector", "preserveGithubActivityConfig",
       "preserveMissingRuntimeConfig", "preserveMaskedSecrets", "githubApiBase", "fetchGithubAccount",
-      "moveGithubActivityRepository", "fetchGithubRepository",
+      "moveGithubActivityRepository", "fetchGithubRepository", "startNewlyScopedGithubActivity",
     ].map(functionSource),
   ].join("\n"), h.context);
 }
@@ -60,6 +62,8 @@ const names = [
   "findGithubReviewIssue",
   "ensureGithubReviewIssueReady",
   "reconcileGithubReviewTargets",
+  "githubReviewProjectFor",
+  "githubReviewStatusId",
   "githubSearchPrs",
   "githubApiBase",
   "githubPerPage",
@@ -137,6 +141,7 @@ function harness(options = {}) {
     persisted: null,
     crashSnapshot: null,
     tagCalls: 0,
+    tagProjects: [],
     reviewNotifications: [],
   };
   const context = vm.createContext({
@@ -150,6 +155,8 @@ function harness(options = {}) {
     Date,
     structuredClone,
     githubReviewRepositories,
+    githubReviewProjectMap,
+    githubReviewProjectId,
     searchGithubPrs,
     reconcileGithubReviewPrs,
     githubReviewIssueId,
@@ -209,14 +216,16 @@ function harness(options = {}) {
         status: "pending",
         lastError: error.message,
       }),
-    resolveVibeTag: async () => {
+    resolveVibeTag: async (_, projectId) => {
       h.tagCalls += 1;
+      h.tagProjects.push(projectId);
       if (options.failTag) throw new Error("tag API 503");
       return "review-tag";
     },
     // Remote (issue_tags.rs): attaching `review` notifies only an issue in "To do".
     attachVibeTag: async (_, id) => {
-      if (store.issues.get(id)?.status_id === "todo") h.reviewNotifications.push(id);
+      if (String(store.issues.get(id)?.status_id).startsWith("todo"))
+        h.reviewNotifications.push(id);
       store.tags.add(id);
     },
     retryPendingPullRequestLinks: async () => {},
@@ -239,6 +248,16 @@ function harness(options = {}) {
         const url = new URLSearchParams(endpoint.split("?")[1]).get("url");
         return {
           pull_request_issues: store.links.filter((link) => link.url === url),
+        };
+      }
+      if (method === "GET" && endpoint.startsWith("/v1/project_statuses?")) {
+        const projectId = new URLSearchParams(endpoint.split("?")[1]).get("project_id");
+        return {
+          project_statuses: [
+            { id: `backlog:${projectId}`, name: "Backlog", hidden: true, sort_order: 0 },
+            { id: `review:${projectId}`, name: "In review", hidden: false, sort_order: 3 },
+            { id: `todo:${projectId}`, name: "To do", hidden: false, sort_order: 1 },
+          ],
         };
       }
       if (method === "GET" && endpoint.startsWith("/v1/issues/")) {
@@ -287,7 +306,7 @@ function harness(options = {}) {
         )
           store.links.push({
             ...payload,
-            project_id: connector.config.projectId,
+            project_id: linked?.project_id ?? connector.config.projectId,
           });
         return {};
       }
@@ -1859,4 +1878,159 @@ test("a seeding poll reads the board even within the issue-sync interval", async
   h.github.config.seenIds = [];
   await h.context.pollGithub(h.github);
   assert.equal(boardReads, 1);
+});
+
+const mappedProject = "11111111-1111-4111-8111-111111111111";
+const landingProject = "22222222-2222-4222-8222-222222222222";
+const defaultProject = "33333333-3333-4333-8333-333333333333";
+
+test("review issues are created in each repository's mapped project, exact names before owner patterns", async () => {
+  const h = harness();
+  h.target.config.projectId = defaultProject;
+  h.github.config.reviewProjectMap = {
+    "Fixture-Org/*": mappedProject,
+    "fixture-org/landing": landingProject,
+    "other-org/main": defaultProject,
+  };
+  const expected = {
+    "fixture-org/admin": mappedProject,
+    "fixture-org/app": mappedProject,
+    "fixture-org/landing": landingProject,
+    "other-org/main": defaultProject,
+    "unmapped-org/tool": defaultProject,
+  };
+  for (const [repo, projectId] of Object.entries(expected)) {
+    const url = `https://github.com/${repo}/pull/7`;
+    await h.context.createVibeIssue(
+      "vibe-default",
+      { title: `Review ${repo}`, sourceKey: `${repo}#7`, tags: ["review"] },
+      {
+        source: "github", type: "pr", connectorId: "github", repo, number: 7,
+        url, title: `Review ${repo}`, state: "open", headSha: headA,
+        headRef: "feature/fixture", baseRef: "main", raw: {},
+      },
+      { id: "import", script },
+    );
+    const id = githubReviewIssueId(projectId, url);
+    const issue = h.store.issues.get(id);
+    assert.equal(issue?.project_id, projectId, repo);
+    // A mapped project uses its own "To do"; the destination keeps its configured status.
+    assert.equal(issue.status_id, projectId === defaultProject ? "todo" : `todo:${projectId}`);
+    assert.equal(h.store.links.find((link) => link.url === url).project_id, projectId);
+    assert.equal(
+      h.github.config.reviewPrTargets[`${repo}#7`]["import:vibe-default"].projectId,
+      projectId,
+    );
+  }
+  assert.equal(h.store.issues.size, 5);
+  assert.equal(h.reviewNotifications.length, 5);
+  assert.deepEqual(h.tagProjects, Object.values(expected));
+});
+
+test("a mapped repository's review PR is tracked in its project across polls", async () => {
+  const h = harness();
+  h.github.config.reviewProjectMap = { "example/*": mappedProject };
+  let result = await h.poll();
+  assert.equal(result.open[0].status, "tracked");
+  assert.equal(result.open[0].targets[0].projectId, mappedProject);
+  const [[id, issue]] = [...h.store.issues];
+  assert.equal(id, githubReviewIssueId(mappedProject, pr.html_url));
+  assert.equal(issue.project_id, mappedProject);
+  result = await h.poll();
+  assert.equal(result.missing.length, 0);
+  assert.equal(h.store.issues.size, 1);
+  assert.equal(
+    h.requests.filter((r) => r.method === "POST" && r.endpoint === "/v1/issues").length,
+    1,
+  );
+});
+
+test("moving a review issue to the newly mapped project adopts it without a duplicate", async () => {
+  const h = harness();
+  await h.poll();
+  const [[id, issue]] = [...h.store.issues];
+  assert.equal(issue.project_id, h.target.config.projectId);
+  // The user moves the issue (its PR link follows the issue) before mapping.
+  issue.project_id = mappedProject;
+  for (const link of h.store.links) link.project_id = mappedProject;
+  let result = await h.poll();
+  assert.equal(result.open[0].status, "link_pending");
+  assert.equal(h.store.issues.size, 1);
+  h.github.config.reviewProjectMap = { "example/search": mappedProject };
+  result = await h.poll();
+  assert.equal(result.open[0].status, "tracked");
+  assert.equal(result.open[0].issueId, id);
+  assert.equal(result.open[0].targets[0].projectId, mappedProject);
+  assert.equal(h.store.issues.size, 1);
+  assert.equal(h.github.config.reviewPrTargets[`${repository}#42`]["import:vibe-default"].issueId, id);
+  // The issue's own deterministic id from the old project is also adopted after a restart.
+  const resumed = harness({ state: structuredClone(h.state), store: h.store });
+  delete resumed.target.config.reviewPrIssueMap;
+  delete resumed.target.config.issueMap;
+  resumed.github.config.reviewPrTargets = {};
+  resumed.github.config.reviewPrRuleReceipts = {};
+  h.store.links.length = 0;
+  result = await resumed.poll();
+  assert.equal(result.open[0].issueId, id);
+  assert.equal(h.store.issues.size, 1);
+});
+
+test("reviewProjectMap rejects anything but owner/repo or owner/* to a project id", () => {
+  for (const reviewProjectMap of [
+    [],
+    { "org": mappedProject },
+    { "org/*/x": mappedProject },
+    { "org/..": mappedProject },
+    { "org/repo": "C2" },
+    { "*/repo": mappedProject },
+  ])
+    assert.throws(() => githubReviewProjectMap({ reviewProjectMap }), /reviewProjectMap/);
+  assert.equal(githubReviewProjectId({}, "org/repo"), null);
+  assert.equal(
+    githubReviewProjectId({ reviewProjectMap: { "Org/*": mappedProject.toUpperCase() } }, "org/Repo"),
+    mappedProject,
+  );
+});
+
+test("adding repositories or project mappings does not replay their past PR activity", async (t) => {
+  const added = "example/admin";
+  const time = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  for (const previouslyAutomatic of [false, true]) {
+    await t.test(`previously automatic: ${previouslyAutomatic}`, async () => {
+      const h = harness();
+      connectorSettings(h);
+      Object.assign(h.context, await import("./github-pr-activity.mjs"));
+      Object.assign(h.github.config, {
+        owner: "example", repo: "search", notifyPrComments: true,
+        reviewRepositories: previouslyAutomatic ? [] : [repository],
+        prCommentCursors: { [repository]: { cursorTs: time(1), seenIds: [] } },
+        // Collection began days ago; its last automatic poll was 10 minutes ago.
+        prActivityDiscovery: { startedAt: time(3 * 24 * 60), cursorTs: time(10), seen: {} },
+      });
+      const comment = (id, minutes) => ({
+        id, issue_url: `https://fixture.invalid/issues/${pr.number}`,
+        created_at: time(minutes), updated_at: time(minutes), user: { login: "fixture-author" },
+      });
+      const comments = [comment(601, 24 * 60), comment(602, 3)];
+      const emitted = [];
+      Object.assign(h.context, {
+        githubRelatedPrs: async (_, __, repo) => repo === added ? [{ ...pr, repository: added }] : [],
+        githubPrComments: async (_, since, repo) =>
+          repo === added ? comments.filter((row) => row.updated_at >= since) : [],
+        runRules: async ({ raw }) => emitted.push(raw.id),
+      });
+      const save = (patch) =>
+        h.context.applyConnectorPatch(h.github, { config: { ...h.github.config, ...patch } });
+      await save({ reviewRepositories: [repository, added] });
+      await h.context.pollGithubPrComments(h.github, fixture.login);
+      // Only the switch from automatic keeps the gap since its last poll.
+      assert.deepEqual(emitted, previouslyAutomatic ? [602] : []);
+      const cursor = h.github.config.prCommentCursors[added].cursorTs;
+      await save({ reviewProjectMap: { "example/*": mappedProject } });
+      assert.equal(h.github.config.prCommentCursors[added].cursorTs, cursor);
+      comments.push(comment(603, 0));
+      await h.context.pollGithubPrComments(h.github, fixture.login);
+      assert.deepEqual(emitted, previouslyAutomatic ? [602, 603] : [603]);
+    });
+  }
 });

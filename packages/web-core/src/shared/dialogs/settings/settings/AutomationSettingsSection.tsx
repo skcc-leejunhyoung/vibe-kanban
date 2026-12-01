@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { isEqual } from 'lodash';
-import { GithubReviewScope } from './GithubReviewScope';
+import {
+  GithubReviewProjectFields,
+  GithubReviewScope,
+  githubReviewProjectRows,
+  normalizeReviewProjectMap,
+} from './GithubReviewScope';
+import { useAllOrganizationProjects } from '@/shared/hooks/useAllOrganizationProjects';
 import { useTranslation } from 'react-i18next';
 import type {
   AgentAccessConfig,
@@ -59,8 +65,37 @@ interface ConnectorDraft {
   enabled: boolean;
   configText: string;
   reviewRepositoriesText: string;
+  reviewProjectMap: Record<string, string>;
   reviewPrs: boolean;
   isNew: boolean;
+}
+
+const REVIEW_REPOSITORY = /^[a-z0-9_-]+\/[a-z0-9_.-]+$/i;
+
+function parseReviewRepositories(text: string): string[] {
+  return text
+    .split(/[,\n]/)
+    .map((repo) => repo.trim())
+    .filter(Boolean);
+}
+
+// Repositories whose review issues the map can route: the explicit list, else
+// the primary owner/repo from the config JSON.
+function reviewProjectRepositories(draft: ConnectorDraft): string[] {
+  const listed = parseReviewRepositories(draft.reviewRepositoriesText);
+  if (listed.length)
+    return listed.filter(
+      (repo) =>
+        REVIEW_REPOSITORY.test(repo) &&
+        !['.', '..'].includes(repo.split('/')[1])
+    );
+  try {
+    const config = JSON.parse(draft.configText) as Record<string, unknown>;
+    const primary = `${config.owner}/${config.repo}`;
+    return REVIEW_REPOSITORY.test(primary) ? [primary] : [];
+  } catch {
+    return [];
+  }
 }
 
 interface RuleDraft {
@@ -603,6 +638,7 @@ export function AutomationSettingsSection() {
   const [mutationReplacementText, setMutationReplacementText] = useState('');
 
   const [connector, setConnector] = useState<ConnectorDraft | null>(null);
+  const { data: vibeProjects } = useAllOrganizationProjects();
   const [rule, setRule] = useState<RuleDraft | null>(null);
   const [routine, setRoutine] = useState<RoutineDraft | null>(null);
 
@@ -835,13 +871,19 @@ export function AutomationSettingsSection() {
       type: c.type,
       enabled: c.enabled,
       configText: JSON.stringify(
-        { ...c.config, reviewRepositories: undefined, reviewPrs: undefined },
+        {
+          ...c.config,
+          reviewRepositories: undefined,
+          reviewProjectMap: undefined,
+          reviewPrs: undefined,
+        },
         null,
         2
       ),
       reviewRepositoriesText: Array.isArray(c.config.reviewRepositories)
         ? c.config.reviewRepositories.join('\n')
         : '',
+      reviewProjectMap: normalizeReviewProjectMap(c.config.reviewProjectMap),
       reviewPrs: Boolean(c.config.reviewPrs),
       isNew: false,
     });
@@ -854,6 +896,7 @@ export function AutomationSettingsSection() {
       enabled: false,
       configText: JSON.stringify(AUTOMATION_CONNECTOR_DEFAULTS[type], null, 2),
       reviewRepositoriesText: '',
+      reviewProjectMap: {},
       reviewPrs: false,
       isNew: true,
     });
@@ -866,14 +909,13 @@ export function AutomationSettingsSection() {
         ? JSON.parse(connector.configText)
         : {};
       if (connector.type === 'github') {
-        const repositories = connector.reviewRepositoriesText
-          .split(/[,\n]/)
-          .map((repo) => repo.trim())
-          .filter(Boolean);
+        const repositories = parseReviewRepositories(
+          connector.reviewRepositoriesText
+        );
         if (
           repositories.some(
             (repo) =>
-              !/^[a-z0-9_-]+\/[a-z0-9_.-]+$/i.test(repo) ||
+              !REVIEW_REPOSITORY.test(repo) ||
               ['.', '..'].includes(repo.split('/')[1])
           )
         ) {
@@ -889,6 +931,18 @@ export function AutomationSettingsSection() {
           ...new Set(repositories.map((repo) => repo.toLowerCase())),
         ];
         config.reviewPrs = connector.reviewPrs;
+        // Only rows still shown (listed repositories and their owners) are kept.
+        const rows = new Set(
+          githubReviewProjectRows(reviewProjectRepositories(connector))
+        );
+        const projectMap = Object.fromEntries(
+          Object.entries(connector.reviewProjectMap).filter(([key]) =>
+            rows.has(key)
+          )
+        );
+        config.reviewProjectMap = Object.keys(projectMap).length
+          ? projectMap
+          : undefined;
       }
     } catch {
       setError(
@@ -1497,6 +1551,9 @@ export function AutomationSettingsSection() {
               workerEnabled={state?.enabled ?? false}
               busy={busy}
               onEdit={editConnector}
+              projectNames={Object.fromEntries(
+                vibeProjects.map((project) => [project.id, project.name])
+              )}
             />
           ))}
 
@@ -1584,6 +1641,14 @@ export function AutomationSettingsSection() {
                     )}
                   </p>
                 </SettingsField>
+                <GithubReviewProjectFields
+                  repositories={reviewProjectRepositories(connector)}
+                  value={connector.reviewProjectMap}
+                  projects={vibeProjects}
+                  onChange={(reviewProjectMap) =>
+                    setConnector({ ...connector, reviewProjectMap })
+                  }
+                />
               </>
             )}
             <SettingsField

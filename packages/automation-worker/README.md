@@ -334,6 +334,17 @@ miss would never be re-tried.
   assigned/created/mentioned issues also use the primary repository and its
   existing filter. Edit the list in Settings → Automation → Edit monitored
   repositories.
+  Set `reviewProjectMap` to create a repository's review issues in another
+  Vibe project, e.g. `{"example/*": "<project id>", "example/app": "<project
+  id>"}`. An exact `owner/repo` beats its `owner/*` pattern; unmapped
+  repositories use the destination connector's `projectId`. A mapped project
+  uses its own `review` tag (created if missing) and its "To do" status (else
+  its first visible status). The settings editor offers a project per listed
+  repository and owner, or set it with `vk automation connectors upsert`.
+  To move an existing review issue to a newly mapped project, move the issue
+  first, then save the mapping: the worker adopts any id the PR's issue has
+  had once it is in the mapped project. Saving the mapping first creates a new
+  issue in the mapped project and leaves the old one.
   Imported PRs are tagged `review` in Vibe before the PR is linked: linking an
   open PR moves an untagged issue to "In review", and the server only sends the
   review-ready notification for an issue still in "To do". If the link fails,
@@ -395,8 +406,11 @@ miss would never be re-tried.
   scoped cursor and pending PRs to the new address. Automatic and explicit
   collection keep independent cursors and share delivered activity IDs per
   repository. Switching to automatic collection can recover from the oldest
-  scoped cursor. A newly scoped repository uses the automatic collection's
-  initial timestamp as its lower bound. With no prior cursor, a new connection
+  scoped cursor. A repository that enters the explicit scope in a settings
+  save starts at that save, or at the last automatic poll when switching from
+  automatic collection; its earlier comments are not delivered. Without such a
+  save, a newly scoped repository uses the automatic collection's initial
+  timestamp as its lower bound. With no prior cursor, a new connection
   seeds at its first poll. Per-PR comment reads reuse URLs within a five-minute
   bucket and filter results against the actual cursor. Delivery history stays
   in worker state and is omitted from settings responses.
