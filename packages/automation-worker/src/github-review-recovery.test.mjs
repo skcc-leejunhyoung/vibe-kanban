@@ -63,6 +63,8 @@ const names = [
   "ensureGithubReviewIssueReady",
   "reconcileGithubReviewTargets",
   "githubReviewProjectFor",
+  "githubReviewProjectKept",
+  "githubTrackedReviewProjects",
   "githubReviewStatusId",
   "githubSearchPrs",
   "githubApiBase",
@@ -1945,38 +1947,61 @@ test("a mapped repository's review PR is tracked in its project across polls", a
   );
 });
 
-test("mapping an already tracked repository creates one issue in the new project and leaves the old one", async () => {
+const reviewEvent = (number) => ({
+  source: "github", type: "pr", connectorId: "github", repo: repository, number,
+  url: `https://github.com/${repository}/pull/${number}`, title: `PR ${number}`,
+  state: "open", headSha: headA, headRef: "feature/fixture", baseRef: "main", raw: {},
+});
+
+test("a mapping keeps already tracked review issues in place and routes newly tracked PRs", async () => {
   const h = harness();
   await h.poll();
   const [[prior]] = [...h.store.issues];
-  // Vibe cannot move an issue between projects: the mapped project gets its own issue.
+  // Vibe cannot move issues and Autopilot's ledger keys the PR to `prior`.
   h.github.config.reviewProjectMap = { "example/search": mappedProject };
   let result = await h.poll();
-  const id = githubReviewIssueId(mappedProject, pr.html_url);
   assert.equal(result.open[0].status, "tracked");
-  assert.equal(result.open[0].issueId, id);
-  assert.equal(h.store.issues.get(id).project_id, mappedProject);
-  assert.equal(h.store.issues.get(prior).project_id, h.target.config.projectId);
-  assert.deepEqual(h.reviewNotifications, [prior, id]);
-  for (let poll = 0; poll < 2; poll += 1) result = await h.poll();
-  const restarted = harness({ state: structuredClone(h.state), store: h.store });
-  result = await restarted.poll();
-  assert.equal(result.open[0].issueId, id);
-  assert.equal(h.store.issues.size, 2);
-  assert.deepEqual(h.reviewNotifications, [prior, id]);
+  assert.equal(result.open[0].issueId, prior);
+  assert.equal(result.open[0].targets[0].projectId, h.target.config.projectId);
+  // A rule change re-delivers the PR: the tracked issue is adopted, not copied.
+  h.state.rules[0].script += "\n// changed";
+  result = await h.poll();
+  assert.equal(result.open[0].issueId, prior);
+  assert.equal(h.store.issues.size, 1);
+  // A PR first tracked after the mapping goes to the mapped project.
+  const next = githubReviewIssueId(mappedProject, reviewEvent(43).url);
+  await h.context.createVibeIssue("vibe-default", { title: "PR 43", tags: ["review"] },
+    reviewEvent(43), h.state.rules[0]);
+  assert.equal(h.store.issues.get(next)?.project_id, mappedProject);
+  assert.deepEqual(h.reviewNotifications, [prior, next]);
 });
 
-test("PR comment notifications use the repository's mapped project", async () => {
+test("a deleted tracked review issue is recreated in the mapped project", async () => {
+  const h = harness();
+  await h.poll();
+  const [[prior]] = [...h.store.issues];
+  h.github.config.reviewProjectMap = { "example/search": mappedProject };
+  h.store.issues.delete(prior);
+  h.store.links.length = 0;
+  h.state.rules[0].script += "\n// changed";
+  const result = await h.poll();
+  const id = githubReviewIssueId(mappedProject, pr.html_url);
+  assert.equal(result.open[0].issueId, id);
+  assert.equal(h.store.issues.get(id).project_id, mappedProject);
+});
+
+test("PR comment notifications use the tracked review issue's project, else the mapped project", async () => {
   const h = harness();
   vm.runInContext(functionSource("createVibePullRequestCommentNotification"), h.context);
+  await h.poll();
   h.github.config.reviewProjectMap = { "example/*": mappedProject };
   const sent = [];
   h.context.vibeApi = async (_, method, endpoint, payload) => sent.push(payload.project_id);
-  for (const url of [pr.html_url, "https://github.com/other/app/pull/3"])
+  for (const url of [pr.html_url, reviewEvent(43).url, "https://github.com/other/app/pull/3"])
     await h.context.createVibePullRequestCommentNotification("vibe-default", {
       pullRequestUrl: url, pullRequestNumber: 1, actorName: "fixture-author",
     });
-  assert.deepEqual(sent, [mappedProject, h.target.config.projectId]);
+  assert.deepEqual(sent, [h.target.config.projectId, mappedProject, h.target.config.projectId]);
 });
 
 test("reviewProjectMap rejects anything but owner/repo or owner/* to a project id", () => {

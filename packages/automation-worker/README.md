@@ -345,12 +345,14 @@ miss would never be re-tried.
   `vk automation connectors upsert`, send the whole connector (from
   `vk automation status --json`) plus the map: an upsert replaces the config,
   and only PR activity cursors are carried over.
-  Vibe cannot move an issue between projects. Mapping a repository whose PRs
-  are already tracked creates one review issue per open PR in the mapped
-  project on the next poll (with a new review notification) and leaves the
-  old issue and its links untouched; relink any review workspace to the new
-  issue and delete the old one. Autopilot reconciliation of a mapped project
-  needs a `vibe_kanban` connector whose `projectId` is that project.
+  Vibe cannot move an issue between projects, and Autopilot's review ledger
+  keys a PR to its issue. A mapping therefore applies to PRs tracked after it
+  is saved: an already tracked review issue stays in its project (re-requests
+  and PR comment notifications included) while that project is still the
+  destination's `projectId` or a mapped project. If that issue is deleted, the
+  next delivery creates one in the mapped project. Autopilot reconciliation of
+  a mapped project needs a `vibe_kanban` connector whose `projectId` is that
+  project.
   Imported PRs are tagged `review` in Vibe before the PR is linked: linking an
   open PR moves an untagged issue to "In review", and the server only sends the
   review-ready notification for an issue still in "To do". If the link fails,

@@ -2912,6 +2912,30 @@ function githubReviewProjectFor(source, target, repository) {
   );
 }
 
+// Vibe cannot move an issue and Autopilot's review ledger keys a PR to its
+// issue, so a tracked review issue stays in its project while that project is
+// still a configured destination; a mapping applies to newly tracked PRs.
+function githubReviewProjectKept(source, target, projectId) {
+  return (
+    projectId === target.config.projectId ||
+    Object.values(githubReviewProjectMap(source?.config || {})).includes(
+      projectId
+    )
+  );
+}
+
+// Projects of this PR's tracked review issues at `target`, newest choice last.
+function githubTrackedReviewProjects(source, target, repository, number) {
+  const key = githubIssueLinkKey({ repository, number });
+  return Object.values(source?.config.reviewPrTargets?.[key] || {})
+    .filter(
+      (entry) =>
+        entry.connectorId === target.id &&
+        githubReviewProjectKept(source, target, entry.projectId)
+    )
+    .map((entry) => entry.projectId);
+}
+
 async function reconcileGithubReviewTargets(source, pr) {
   const key = githubIssueLinkKey(pr);
   const entries = Object.values(source.config.reviewPrTargets?.[key] || {});
@@ -2925,7 +2949,7 @@ async function reconcileGithubReviewTargets(source, pr) {
     );
     if (
       !target ||
-      githubReviewProjectFor(source, target, pr.repository) !== entry.projectId
+      !githubReviewProjectKept(source, target, entry.projectId)
     ) {
       delete source.config.reviewPrRuleReceipts?.[`${key}:${entry.ruleId}`];
       if (target?.config.reviewPrIssueMap?.[pr.html_url] === entry.issueId)
@@ -6480,19 +6504,24 @@ async function createVibePullRequestCommentNotification(connectorId, input) {
   }
   const config = connector.config || {};
   if (!config.projectId) throw new Error('Vibe projectId is required');
-  // A mapped repository's PR is linked in its mapped project.
-  const repository = /\/([^/]+\/[^/]+)\/pull\/\d+/.exec(
-    String(input.pullRequestUrl || '')
-  )?.[1];
-  const source =
-    repository &&
-    state.connectors.find(
-      (item) =>
-        item.type === 'github' &&
-        githubReviewProjectId(item.config, repository)
-    );
+  // The PR is linked where its review issue is: a tracked issue's project,
+  // else the repository's mapped project.
+  const [, repository, number] =
+    /\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(String(input.pullRequestUrl || '')) ||
+    [];
+  const sources = state.connectors.filter((item) => item.type === 'github');
+  const tracked = repository
+    ? sources.flatMap((source) =>
+        githubTrackedReviewProjects(source, connector, repository, Number(number))
+      )
+    : [];
+  const source = sources.find((item) =>
+    githubReviewProjectId(item.config, repository)
+  );
   return vibeApi(connector, 'POST', '/v1/notifications/pull-request-comment', {
-    project_id: githubReviewProjectFor(source, connector, repository),
+    project_id: repository
+      ? tracked.at(-1) || githubReviewProjectFor(source, connector, repository)
+      : config.projectId,
     pull_request_url: String(input.pullRequestUrl || ''),
     pull_request_number: Number(input.pullRequestNumber),
     pull_request_title: String(input.pullRequestTitle || ''),
@@ -6525,13 +6554,24 @@ async function createVibeIssue(connectorId, input, event, rule) {
     state.connectors.find(
       (source) => source.id === event.connectorId && source.type === 'github'
     );
-  const reviewProjectId =
+  let reviewProjectId =
     event.type === 'pr' && event.url
       ? githubReviewProjectFor(source, connector, event.repo)
       : null;
-  const reviewIssue = reviewProjectId
-    ? await findGithubReviewIssue(connector, event, reviewProjectId)
-    : null;
+  let reviewIssue = null;
+  if (reviewProjectId) {
+    // A tracked issue that still exists keeps its project; else the mapping.
+    for (const projectId of new Set([
+      ...githubTrackedReviewProjects(source, connector, event.repo, event.number),
+      reviewProjectId,
+    ])) {
+      reviewIssue = await findGithubReviewIssue(connector, event, projectId);
+      if (reviewIssue) {
+        reviewProjectId = projectId;
+        break;
+      }
+    }
+  }
 
   // A GitHub issue linked from Vibe (create/existing mode) never enters the
   // poll's seen sets, so once the user is assigned it looks new. Links are
