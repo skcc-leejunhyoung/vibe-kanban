@@ -410,7 +410,7 @@ impl StandardCodingAgentExecutor for Pi {
                             name: model.name,
                             provider_id: None,
                             reasoning_options: vec![],
-                            supports_fast: false,
+                            service_tiers: Vec::new(),
                         })
                         .collect();
                 }

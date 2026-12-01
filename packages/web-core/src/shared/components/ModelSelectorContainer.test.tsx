@@ -24,7 +24,10 @@ const modelConfig: ModelSelectorConfig = {
       id: 'gpt-5.5',
       name: 'GPT-5.5',
       provider_id: null,
-      supports_fast: true,
+      service_tiers: [
+        { id: 'priority', name: 'Fast' },
+        { id: 'ultrafast', name: 'Ultrafast' },
+      ],
       reasoning_options: [
         { id: 'low', label: 'Low', is_default: false },
         { id: 'medium', label: 'Medium', is_default: true },
@@ -35,7 +38,7 @@ const modelConfig: ModelSelectorConfig = {
       id: 'gpt-5.4',
       name: 'GPT-5.4',
       provider_id: null,
-      supports_fast: false,
+      service_tiers: [],
       reasoning_options: [],
     },
   ],
@@ -292,19 +295,52 @@ describe('ModelSelectorContainer with session overrides', () => {
     await act(() => root.render(<Chat lastUsed={lastUsed} />));
     expect(popover.selectedReasoningId).toBe('high');
 
-    await click('modelSelector.fastOn');
+    await click('Fast');
     expect(current).toMatchObject({
-      model_id: 'gpt-5.5-fast',
+      model_id: 'gpt-5.5',
+      service_tier: 'priority',
       reasoning_id: 'high',
     });
     expect(popover.selectedReasoningId).toBe('high');
 
-    await click('modelSelector.fastOff');
+    await click('modelSelector.standard');
     expect(current).toMatchObject({
       model_id: 'gpt-5.5',
       reasoning_id: 'high',
     });
   });
+
+  it.each([null, 'test-remote-host'])(
+    'restores Ultrafast and clears it on model change on host %s',
+    async (host) => {
+      hostSystems.contextHostId = host;
+      await act(() =>
+        root.render(
+          <Chat lastUsed={{ ...lastUsed, model_id: 'gpt-5.5-fast' }} />
+        )
+      );
+      expect(popover.selectedModelId).toBe('gpt-5.5');
+      await click('Ultrafast');
+      const saved = persisted.at(-1)!;
+      expect(saved).toMatchObject({
+        model_id: 'gpt-5.5',
+        service_tier: 'ultrafast',
+        reasoning_id: 'high',
+      });
+      await act(() => root.render(null));
+      await act(() => root.render(<Chat lastUsed={saved} />));
+      expect(current?.service_tier).toBe('ultrafast');
+      await click('modelSelector.standard');
+      expect(current?.service_tier).toBeNull();
+      await click('modelSelector.hostDefault');
+      expect(JSON.stringify(current)).not.toContain('service_tier');
+      await click('Ultrafast');
+      menuItems.clear();
+      await act(() => popover.onModelSelect('gpt-5.4'));
+      expect(current?.service_tier).toBeUndefined();
+      expect(menuItems.has('Ultrafast')).toBe(false);
+    }
+  );
 
   it('restores Claude auto effort after a new composer mount', async () => {
     const claude = {
@@ -333,7 +369,8 @@ describe('ModelSelectorContainer with session overrides', () => {
     await act(() => root.render(<Chat lastUsed={lastUsed} />));
     await act(() => applyCommand('/fast on'));
     expect(current).toMatchObject({
-      model_id: 'gpt-5.5-fast',
+      model_id: 'gpt-5.5',
+      service_tier: 'priority',
       reasoning_id: 'high',
     });
     await act(() => applyCommand('/fast off'));
@@ -349,11 +386,12 @@ describe('ModelSelectorContainer with session overrides', () => {
 
   it('keeps Fast and effort when the current model is re-picked', async () => {
     await act(() => root.render(<Chat lastUsed={lastUsed} />));
-    await click('modelSelector.fastOn');
+    await click('Fast');
 
     await act(() => popover.onModelSelect('gpt-5.5', undefined));
     expect(current).toMatchObject({
-      model_id: 'gpt-5.5-fast',
+      model_id: 'gpt-5.5',
+      service_tier: 'priority',
       reasoning_id: 'high',
     });
   });
@@ -401,9 +439,10 @@ describe('ModelSelectorContainer with a Settings profile', () => {
   it('keeps a stored effort across the Fast toggle', async () => {
     profile = { model: 'gpt-5.5', model_reasoning_effort: 'high' };
     await act(() => root.render(<Settings />));
-    await click('modelSelector.fastOn');
+    await click('Fast');
     expect(profile).toEqual({
-      model: 'gpt-5.5-fast',
+      model: 'gpt-5.5',
+      service_tier: 'priority',
       model_reasoning_effort: 'high',
     });
   });
@@ -412,8 +451,8 @@ describe('ModelSelectorContainer with a Settings profile', () => {
     profile = { model: 'gpt-5.5' };
     await act(() => root.render(<Settings />));
     expect(popover.selectedReasoningId).toBe('medium');
-    await click('modelSelector.fastOn');
-    expect(profile).toEqual({ model: 'gpt-5.5-fast' });
+    await click('Fast');
+    expect(profile).toEqual({ model: 'gpt-5.5', service_tier: 'priority' });
   });
 });
 

@@ -5,8 +5,8 @@ import {
   type ModelSelectorConfig,
 } from 'shared/types';
 import {
-  FAST_SUFFIX,
-  normalizeFastModelId,
+  getSelectedModel,
+  legacyFastSelection,
   parseModelId,
 } from './modelSelector';
 
@@ -78,34 +78,44 @@ export function composerSlashCommandOverrides(
     if (config.executor !== BaseCodingAgent.CODEX || argument === 'status') {
       return null;
     }
-    if (!['', 'on', 'off'].includes(argument)) {
-      throw new Error('Usage: /fast [on|off|status]');
+    if (!['', 'on', 'off', 'ultrafast'].includes(argument)) {
+      throw new Error('Usage: /fast [on|off|ultrafast|status]');
     }
     if (!models)
-      throw new Error('Wait for the model list before changing fast mode.');
-    const hasProviders = models.providers.length > 0;
-    const stored = config.model_id ?? models.default_model;
-    const { providerId } = parseModelId(stored, hasProviders);
-    const supportsFast = (id: string) =>
-      models.models.some(
-        (model) =>
-          model.id.toLowerCase() === id.toLowerCase() &&
-          (!providerId ||
-            model.provider_id?.toLowerCase() === providerId.toLowerCase()) &&
-          model.supports_fast
+      throw new Error(
+        'Wait for the model list before changing the service tier.'
       );
-    const { modelId, fast } = normalizeFastModelId(
-      stored,
-      hasProviders,
-      supportsFast
+    const { modelId, fast } = legacyFastSelection(
+      config.model_id ?? models.default_model,
+      models
     );
-    const { modelId: baseId } = parseModelId(modelId, hasProviders);
-    if (!modelId || !baseId || !supportsFast(baseId)) {
-      throw new Error('Select a model that supports fast mode first.');
+    const parsed = parseModelId(modelId, models.providers.length > 0);
+    const model = getSelectedModel(
+      models.models,
+      parsed.providerId,
+      parsed.modelId
+    );
+    const current =
+      config.service_tier === undefined && fast
+        ? 'priority'
+        : config.service_tier;
+    const tier =
+      argument === 'off' || (!argument && current)
+        ? null
+        : argument === 'ultrafast'
+          ? 'ultrafast'
+          : 'priority';
+    if (
+      !model ||
+      (tier && !model.service_tiers?.some((option) => option.id === tier))
+    ) {
+      throw new Error(
+        'Select a model that supports the requested service tier first.'
+      );
     }
-    const enabled = argument === 'on' || (!argument && !fast);
     return {
-      model_id: enabled ? `${modelId}${FAST_SUFFIX}` : modelId,
+      model_id: modelId,
+      service_tier: tier,
       reasoning_id: config.reasoning_id ?? null,
     };
   }
@@ -125,6 +135,14 @@ export function composerSlashCommandOverrides(
     if (command === 'models' && config.executor !== BaseCodingAgent.CODEX)
       return null;
     if (/\s/.test(argument)) throw new Error('Usage: /model <model-id>');
+    if (config.executor === BaseCodingAgent.CODEX) {
+      const { modelId, fast } = legacyFastSelection(argument, models);
+      return {
+        model_id: modelId,
+        service_tier: fast ? 'priority' : undefined,
+        reasoning_id: null,
+      };
+    }
     return { model_id: argument, reasoning_id: null };
   }
   if (command === 'reasoning' || command === 'effort') {

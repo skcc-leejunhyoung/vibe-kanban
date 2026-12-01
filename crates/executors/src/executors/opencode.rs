@@ -293,7 +293,7 @@ impl Opencode {
                     name: m.name.clone(),
                     provider_id: Some(provider_id.to_string()),
                     reasoning_options,
-                    supports_fast: false,
+                    service_tiers: Vec::new(),
                 }
             })
             .collect()
@@ -853,6 +853,7 @@ impl StandardCodingAgentExecutor for Opencode {
             model_id: self.model.clone(),
             agent_id: self.agent.clone(),
             reasoning_id: self.variant.clone(),
+            service_tier: None,
             sandbox_policy: None,
             permission_policy: Some(match (self.auto_approve, self.dont_ask) {
                 (true, true) => PermissionPolicy::DontAsk,

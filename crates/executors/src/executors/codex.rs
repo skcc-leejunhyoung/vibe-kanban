@@ -211,7 +211,7 @@ fn merge_custom_models(selector: &mut ModelSelectorConfig, custom: Vec<CustomMod
             name: custom.model,
             provider_id: Some(custom.provider_id),
             // A third-party model has no fast tier.
-            supports_fast: false,
+            service_tiers: Vec::new(),
         });
     }
 }
@@ -260,7 +260,14 @@ fn static_openai_models() -> ModelSelectorConfig {
         name: name.to_string(),
         provider_id: None,
         reasoning_options: codex_reasoning_options(id),
-        supports_fast: codex_supports_fast(id),
+        service_tiers: if codex_supports_fast(id) {
+            vec![ModelServiceTier {
+                id: "priority".into(),
+                name: "Fast".into(),
+            }]
+        } else {
+            vec![]
+        },
     };
 
     ModelSelectorConfig {
@@ -281,6 +288,40 @@ fn static_openai_models() -> ModelSelectorConfig {
         ],
         ..Default::default()
     }
+}
+
+fn advertised_service_tiers(model: &codex_app_server_protocol::Model) -> Vec<ModelServiceTier> {
+    let mut tiers = Vec::<ModelServiceTier>::new();
+    for (id, name) in model
+        .service_tiers
+        .iter()
+        .map(|t| (t.id.as_str(), t.name.as_str()))
+        .chain(
+            model
+                .additional_speed_tiers
+                .iter()
+                .map(|t| (t.as_str(), "")),
+        )
+    {
+        let id = if id == "fast" { "priority" } else { id };
+        if id.is_empty() || tiers.iter().any(|tier| tier.id == id) {
+            continue;
+        }
+        let name = if name.is_empty() {
+            match id {
+                "priority" => "Fast",
+                "ultrafast" => "Ultrafast",
+                _ => id,
+            }
+        } else {
+            name
+        };
+        tiers.push(ModelServiceTier {
+            id: id.into(),
+            name: name.into(),
+        });
+    }
+    tiers
 }
 
 /// Convert the app server's live `model/list` catalog into the shared selector
@@ -315,18 +356,13 @@ fn model_selector_from_live(
             option.is_default = option.id == default_effort;
         }
 
-        // `additional_speed_tiers` is the deprecated field but still the one
-        // the current catalog populates; check `service_tiers` too for later
-        // versions.
-        let supports_fast = model.additional_speed_tiers.iter().any(|t| t == "fast")
-            || model.service_tiers.iter().any(|t| t.id == "fast");
-
+        let service_tiers = advertised_service_tiers(model);
         infos.push(ModelInfo {
             id,
             name: model.display_name.clone(),
             provider_id: None,
             reasoning_options,
-            supports_fast,
+            service_tiers,
         });
     }
 
@@ -530,7 +566,8 @@ use crate::{
     },
     logs::utils::patch,
     model_selector::{
-        ModelInfo, ModelProvider, ModelSelectorConfig, PermissionPolicy, ReasoningOption,
+        ModelInfo, ModelProvider, ModelSelectorConfig, ModelServiceTier, PermissionPolicy,
+        ReasoningOption,
     },
     profile::ExecutorConfig,
     stdout_dup::create_stdout_pipe_writer,
@@ -626,6 +663,15 @@ pub struct Codex {
     pub oss: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Codex service tier. Omit to inherit, use null for Standard.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "serde_with::rust::double_option"
+    )]
+    #[ts(optional, type = "string | null")]
+    #[schemars(with = "Option<String>")]
+    pub service_tier: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_reasoning_effort: Option<ReasoningEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -678,6 +724,11 @@ impl StandardCodingAgentExecutor for Codex {
         }
         if let Some(model_id) = &executor_config.model_id {
             self.model = Some(model_id.clone());
+            // A model override replaces the preset's model and its associated tier.
+            self.service_tier = None;
+        }
+        if let Some(tier) = &executor_config.service_tier {
+            self.service_tier = Some(tier.clone());
         }
         if let Some(reasoning_id) = &executor_config.reasoning_id
             && let Ok(reasoning_effort) = reasoning_id.parse()
@@ -866,6 +917,7 @@ impl StandardCodingAgentExecutor for Codex {
                 .model_reasoning_effort
                 .as_ref()
                 .map(|e| e.as_str().to_string()),
+            service_tier: self.service_tier.clone(),
             sandbox_policy: self.sandbox.clone(),
             permission_policy: Some(permission_policy),
         }
@@ -1211,10 +1263,10 @@ impl Codex {
             Some(SelectedModel::Custom { model, .. }) => (Some(model.clone()), false),
             None => (None, false),
         };
-        // An explicit model selection also explicitly disables an inherited fast tier.
-        let service_tier = selected
-            .as_ref()
-            .map(|_| is_fast.then(|| ServiceTier::Fast.request_value().to_string()));
+        let service_tier = self
+            .service_tier
+            .clone()
+            .or_else(|| is_fast.then(|| Some(ServiceTier::Fast.request_value().to_string())));
 
         ThreadStartParams {
             model,
@@ -1493,14 +1545,16 @@ impl Codex {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use futures::StreamExt;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::{
         AskForApproval, Codex, CustomModel, ReasoningEffort, SandboxMode, SelectedModel,
-        V2SandboxMode, collect_model_pages, merge_custom_models, model_selector_from_live,
-        parse_custom_models, resolve_model, resolve_selected_model, static_model_selector,
-        static_openai_models,
+        V2SandboxMode, collect_model_pages, fork_params_from, merge_custom_models,
+        model_selector_from_live, parse_custom_models, resolve_model, resolve_selected_model,
+        resume_params_from, static_model_selector, static_openai_models,
     };
     use crate::{
         env::ExecutionEnv,
@@ -1612,7 +1666,7 @@ base_url = "https://api.sailresearch.com/v1"
 
         assert_eq!(params.model.as_deref(), Some("moonshotai/Kimi-K3"));
         assert_eq!(params.model_provider.as_deref(), Some("sailresearch"));
-        assert_eq!(params.service_tier, Some(None));
+        assert_eq!(params.service_tier, None);
         let config = params.config.unwrap_or_default();
         // The app server rejects a `profile` override outright.
         assert!(!config.contains_key("profile"));
@@ -1643,22 +1697,42 @@ base_url = "https://api.sailresearch.com/v1"
     }
 
     #[test]
-    fn an_explicit_standard_model_clears_inherited_fast_mode() {
-        let codex: Codex = serde_json::from_value(json!({"model": "gpt-5.6-sol"})).unwrap();
-        let params =
-            codex.thread_start_params(std::path::Path::new("/tmp"), codex.selected_model());
-        assert_eq!(params.service_tier, Some(None));
-        assert_eq!(
-            serde_json::to_value(&params).unwrap()["serviceTier"],
-            serde_json::Value::Null
-        );
-        let defaults: Codex = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(
-            defaults
-                .thread_start_params(std::path::Path::new("/tmp"), None)
-                .service_tier,
-            None
-        );
+    fn service_tier_round_trips_through_session_config_and_thread_requests() {
+        for (model, selection, expected) in [
+            ("test-model", None, None),
+            ("test-model", Some(Value::Null), Some(Value::Null)),
+            (
+                "test-model",
+                Some(json!("priority")),
+                Some(json!("priority")),
+            ),
+            (
+                "test-model",
+                Some(json!("ultrafast")),
+                Some(json!("ultrafast")),
+            ),
+            ("test-model-fast", None, Some(json!("priority"))),
+            ("test-model-fast", Some(Value::Null), Some(Value::Null)),
+        ] {
+            let mut stored = json!({"executor": "CODEX", "model_id": model});
+            if let Some(tier) = selection.as_ref() {
+                stored["service_tier"] = tier.clone();
+            }
+            let session: ExecutorConfig = serde_json::from_value(stored.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&session).unwrap(), stored);
+            let mut codex: Codex =
+                serde_json::from_value(json!({"service_tier": "ultrafast"})).unwrap();
+            codex.apply_overrides(&session);
+            let params = codex.thread_start_params(Path::new("/tmp"), codex.selected_model());
+            for request in [
+                serde_json::to_value(&params).unwrap(),
+                serde_json::to_value(resume_params_from("thread".into(), params.clone())).unwrap(),
+                serde_json::to_value(fork_params_from("thread".into(), params)).unwrap(),
+            ] {
+                assert_eq!(request["model"], "test-model");
+                assert_eq!(request.get("serviceTier"), expected.as_ref());
+            }
+        }
     }
 
     #[test]
@@ -2108,7 +2182,7 @@ done
                     {"reasoningEffort": "ultra", "description": ""}
                 ],
                 "defaultReasoningEffort": "low",
-                "additionalSpeedTiers": ["fast"],
+                "additionalSpeedTiers": ["fast", "ultrafast"],
                 "serviceTiers": [{"id": "priority", "name": "Priority", "description": ""}],
                 "isDefault": true
             })),
@@ -2135,7 +2209,13 @@ done
 
         let sol = &config.models[0];
         assert_eq!(sol.name, "GPT-5.6-Sol");
-        assert!(sol.supports_fast, "additionalSpeedTiers fast is detected");
+        assert_eq!(
+            sol.service_tiers
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            ["priority", "ultrafast"]
+        );
         assert_eq!(
             sol.reasoning_options
                 .iter()
@@ -2153,7 +2233,7 @@ done
         );
 
         let mini = &config.models[1];
-        assert!(!mini.supports_fast);
+        assert!(mini.service_tiers.is_empty());
     }
 
     #[test]

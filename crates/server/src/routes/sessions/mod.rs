@@ -944,6 +944,7 @@ mod tests {
             agent_id: None,
             reasoning_id: Some("high".to_string()),
             permission_policy: None,
+            service_tier: None,
             sandbox_policy: None,
         }
     }

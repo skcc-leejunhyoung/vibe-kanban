@@ -181,6 +181,20 @@ function useEffectiveOverrides(
       }
     }
 
+    // A tier belongs to the winning model selection, including explicit Standard
+    // (null) and an explicit model with no tier (inherit the host setting).
+    const tierSource = [
+      userSelections,
+      scratchMatches ? scratchConfig : null,
+      lastUsedMatches ? lastUsedConfig : null,
+      presetOptions,
+    ].find(
+      (source) =>
+        source && (source.model_id != null || source.service_tier !== undefined)
+    );
+    if (tierSource?.service_tier !== undefined)
+      resolved.service_tier = tierSource.service_tier;
+
     return resolved;
   }, [
     effectiveExecutor,
@@ -356,16 +370,26 @@ export function useExecutorConfig({
   );
 
   // Model selector updates individual override fields (merge into existing).
-  // Changing model clears reasoning selection; other overrides are independent.
+  // Reasoning and service tier belong to the selected model.
   const setOverrides = useCallback(
     (partial: Partial<ExecutorConfig>) => {
       setUserSelections((prev) => {
         const next = { ...prev, ...partial };
+        if ('model_id' in partial && !('service_tier' in partial)) {
+          delete next.service_tier;
+        }
         if ('model_id' in partial && !('reasoning_id' in partial)) {
           delete next.reasoning_id;
         }
         const persistedConfig = executor.effective
           ? {
+              ...(!('model_id' in next) &&
+              resolvedExecutorConfig?.service_tier !== undefined
+                ? {
+                    model_id: resolvedExecutorConfig.model_id,
+                    service_tier: resolvedExecutorConfig.service_tier,
+                  }
+                : {}),
               ...next,
               executor: executor.effective,
               variant: variant.resolved,
@@ -378,7 +402,7 @@ export function useExecutorConfig({
         return next;
       });
     },
-    [executor.effective, variant.resolved, persist]
+    [executor.effective, variant.resolved, persist, resolvedExecutorConfig]
   );
 
   return {

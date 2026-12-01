@@ -1106,6 +1106,7 @@ impl VkClient {
                 agent_id: None,
                 reasoning_id: None,
                 permission_policy: None,
+                service_tier: None,
                 sandbox_policy: None,
             },
             prompt,
@@ -2103,6 +2104,13 @@ impl VkClient {
             .and_then(|latest| serde_json::to_value(latest).ok())
             .filter(|latest| latest["executor"] == json!(executor))
             .unwrap_or_else(|| json!({ "executor": executor }));
+        // A model switch cannot inherit a tier advertised only by the previous model.
+        if let Some(model) = &options.model_id
+            && let Some(fields) = config.as_object_mut()
+            && fields.get("model_id").and_then(Value::as_str) != Some(model.as_str())
+        {
+            fields.remove("service_tier");
+        }
         let permission_policy = options
             .permission_policy
             .as_deref()

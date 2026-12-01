@@ -97,7 +97,7 @@ pub(super) fn models_from_initialize(models: Vec<ClaudeDiscoveredModel>) -> Vec<
                 id: m.value,
                 provider_id: None,
                 reasoning_options,
-                supports_fast: false,
+                service_tiers: Vec::new(),
             }
         })
         .collect()
@@ -568,7 +568,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             CLAUDE_EFFORT_LEVELS.to_vec()
         );
-        assert!(!opus.supports_fast);
+        assert!(opus.service_tiers.is_empty());
 
         let haiku = &infos[1];
         assert!(

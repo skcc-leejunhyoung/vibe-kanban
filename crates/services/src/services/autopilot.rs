@@ -336,6 +336,9 @@ impl ExecutorSelection {
         if self.executor != current.executor {
             current.variant = None;
         }
+        if self.executor != current.executor || current.model_id.as_ref() != Some(&self.model_id) {
+            current.service_tier = None;
+        }
         current.executor = self.executor;
         current.model_id = Some(self.model_id);
         current.reasoning_id = self.reasoning_id.or(current.reasoning_id);
@@ -386,6 +389,10 @@ fn automatic_selection_preserves_permission_and_honors_a_session_preset() {
     assert_eq!(next.executor, BaseCodingAgent::Codex);
     assert_eq!(next.permission_policy, current.permission_policy);
     assert_eq!(next.reasoning_id, current.reasoning_id);
+    current.executor = BaseCodingAgent::Codex;
+    current.model_id = Some("test-model".into());
+    current.service_tier = Some(Some("ultrafast".into()));
+    assert!(selection().apply(current.clone()).service_tier.is_none());
     current.variant = Some("SYNTHETIC_PIN".into());
     assert_eq!(selection().apply(current.clone()), current);
 }

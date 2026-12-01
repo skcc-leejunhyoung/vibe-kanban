@@ -514,7 +514,7 @@ fn parse_ccr_model_selector(raw: &str) -> Option<crate::model_selector::ModelSel
                 // `--effort` only reaches the provider through a CCR transformer;
                 // the Fast tier never applies to routed models.
                 reasoning_options: effort_options.clone(),
-                supports_fast: false,
+                service_tiers: Vec::new(),
             })
         })
         .collect();
@@ -586,7 +586,7 @@ fn default_discovered_options(
                 } else {
                     vec![]
                 },
-                supports_fast: false,
+                service_tiers: Vec::new(),
             })
             .collect(),
             default_model: Some("opus".to_string()),
@@ -985,6 +985,7 @@ impl StandardCodingAgentExecutor for ClaudeCode {
             }),
             agent_id: None,
             reasoning_id: self.effort.as_ref().map(|e| e.as_ref().to_owned()),
+            service_tier: None,
             sandbox_policy: None,
             permission_policy: Some(permission_policy),
         }

@@ -747,9 +747,9 @@
     "model": "Model",
     "groupByProvider": "Group by provider",
     "filterModels": "Filter by name or ID…",
-    "fast": "Fast",
-    "fastOn": "Fast on",
-    "fastOff": "Fast off"
+    "serviceTier": "Service tier",
+    "hostDefault": "Host default",
+    "standard": "Standard"
   },
   "crashScreen": {
     "title": "Something went wrong",

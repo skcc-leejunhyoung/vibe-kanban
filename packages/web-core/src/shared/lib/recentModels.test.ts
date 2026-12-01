@@ -22,7 +22,10 @@ const modelConfig = {
         { id: 'high', label: 'High', is_default: true },
         { id: 'xhigh', label: 'Extra high', is_default: false },
       ],
-      supports_fast: true,
+      service_tiers: [
+        { id: 'priority', name: 'Fast' },
+        { id: 'ultrafast', name: 'Ultrafast' },
+      ],
     },
   ],
   default_model: 'gpt-5.6-sol',

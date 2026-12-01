@@ -229,6 +229,7 @@ impl StandardCodingAgentExecutor for Copilot {
             model_id: self.model.clone(),
             agent_id: None,
             reasoning_id: None,
+            service_tier: None,
             sandbox_policy: None,
             permission_policy: Some(crate::model_selector::PermissionPolicy::Auto),
         }
@@ -267,7 +268,7 @@ impl StandardCodingAgentExecutor for Copilot {
                     name: name.to_string(),
                     provider_id: None,
                     reasoning_options: vec![],
-                    supports_fast: false,
+                    service_tiers: Vec::new(),
                 })
                 .collect(),
                 permissions: vec![PermissionPolicy::Auto, PermissionPolicy::Supervised],

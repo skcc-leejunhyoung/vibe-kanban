@@ -248,6 +248,7 @@ impl StandardCodingAgentExecutor for Droid {
                 .reasoning_effort
                 .as_ref()
                 .map(|e| e.as_ref().to_string()),
+            service_tier: None,
             sandbox_policy: None,
             permission_policy: Some(crate::model_selector::PermissionPolicy::Auto),
         }
@@ -287,7 +288,7 @@ impl StandardCodingAgentExecutor for Droid {
                     name: name.to_string(),
                     provider_id: None,
                     reasoning_options: vec![],
-                    supports_fast: false,
+                    service_tiers: Vec::new(),
                 })
                 .collect(),
                 ..Default::default()

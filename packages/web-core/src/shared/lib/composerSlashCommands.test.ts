@@ -99,7 +99,10 @@ describe('composer slash command settings', () => {
         id: 'synthetic-model',
         name: 'Synthetic',
         provider_id: null,
-        supports_fast: true,
+        service_tiers: [
+          { id: 'priority', name: 'Fast' },
+          { id: 'ultrafast', name: 'Ultrafast' },
+        ],
         reasoning_options: [],
       },
     ],
@@ -114,11 +117,13 @@ describe('composer slash command settings', () => {
     for (const command of ['/fast off', '/fast']) {
       expect(composerSlashCommandOverrides(command, selected, models)).toEqual({
         model_id: 'synthetic-model',
+        service_tier: null,
         reasoning_id: 'high',
       });
     }
     expect(composerSlashCommandOverrides('/fast on', codex, models)).toEqual({
-      model_id: 'synthetic-model-fast',
+      model_id: 'synthetic-model',
+      service_tier: 'priority',
       reasoning_id: null,
     });
     const scoped = {
@@ -137,6 +142,7 @@ describe('composer slash command settings', () => {
       )
     ).toEqual({
       model_id: 'synthetic-provider/synthetic-model',
+      service_tier: null,
       reasoning_id: 'high',
     });
     expect(
@@ -148,7 +154,27 @@ describe('composer slash command settings', () => {
         { ...selected, model_id: 'SYNTHETIC-MODEL-fast' },
         models
       )
-    ).toEqual({ model_id: 'SYNTHETIC-MODEL', reasoning_id: 'high' });
+    ).toEqual({
+      model_id: 'SYNTHETIC-MODEL',
+      service_tier: null,
+      reasoning_id: 'high',
+    });
+  });
+
+  it('selects Ultrafast only when advertised for the selected model', () => {
+    expect(
+      composerSlashCommandOverrides('/fast ultrafast', codex, models)
+    ).toMatchObject({ model_id: 'synthetic-model', service_tier: 'ultrafast' });
+    const fastOnly = {
+      ...models,
+      models: models.models.map((m) => ({
+        ...m,
+        service_tiers: m.service_tiers.filter((t) => t.id !== 'ultrafast'),
+      })),
+    };
+    expect(() =>
+      composerSlashCommandOverrides('/fast ultrafast', codex, fastOnly)
+    ).toThrow('Select a model');
   });
 
   it('validates fast arguments and model capabilities before dispatch', () => {

@@ -1548,6 +1548,10 @@ variant?: string | null,
  */
 model_id?: string | null,
 /**
+ * Codex service tier. Omit to inherit, use null for Standard.
+ */
+service_tier?: string | null,
+/**
  * Agent mode override
  */
 agent_id?: string | null,
@@ -1643,7 +1647,11 @@ export type Gemini = { append_prompt: AppendPrompt, model?: string | null, yolo?
 
 export type Amp = { append_prompt: AppendPrompt, dangerously_allow_all?: boolean | null, base_command_override?: string | null, additional_params?: Array<string> | null, env?: { [key in string]?: string } | null, };
 
-export type Codex = { append_prompt: AppendPrompt, sandbox?: SandboxMode | null, ask_for_approval?: AskForApproval | null, oss?: boolean | null, model?: string | null, model_reasoning_effort?: ReasoningEffort | null, model_reasoning_summary?: ReasoningSummary | null, model_reasoning_summary_format?: ReasoningSummaryFormat | null, profile?: string | null, base_instructions?: string | null, include_apply_patch_tool?: boolean | null, model_provider?: string | null, compact_prompt?: string | null, developer_instructions?: string | null, plan: boolean,
+export type Codex = { append_prompt: AppendPrompt, sandbox?: SandboxMode | null, ask_for_approval?: AskForApproval | null, oss?: boolean | null, model?: string | null,
+/**
+ * Codex service tier. Omit to inherit, use null for Standard.
+ */
+service_tier?: string | null, model_reasoning_effort?: ReasoningEffort | null, model_reasoning_summary?: ReasoningSummary | null, model_reasoning_summary_format?: ReasoningSummaryFormat | null, profile?: string | null, base_instructions?: string | null, include_apply_patch_tool?: boolean | null, model_provider?: string | null, compact_prompt?: string | null, developer_instructions?: string | null, plan: boolean,
 /**
  * Block the request_user_input tool entirely (unattended runs). Auto keeps
  * questions available while approvals stay off.
@@ -1914,11 +1922,11 @@ provider_id?: string | null,
  */
 reasoning_options: Array<ReasoningOption>,
 /**
- * Whether this model supports a "fast" (high-throughput) service tier.
- * When true the frontend renders a Fast toggle that appends a `-fast`
- * suffix to the selected model id.
+ * Optional speed tiers advertised for this model.
  */
-supports_fast: boolean, };
+service_tiers: Array<ModelServiceTier>, };
+
+export type ModelServiceTier = { id: string, name: string, };
 
 export type ReasoningOption = { id: string, label: string, is_default: boolean, };
 

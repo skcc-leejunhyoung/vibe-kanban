@@ -544,7 +544,7 @@ impl OpencodeV2 {
                     reasoning_options: ReasoningOption::from_names(
                         model.variants.into_iter().map(|variant| variant.id),
                     ),
-                    supports_fast: false,
+                    service_tiers: Vec::new(),
                 })
                 .collect();
             if models.is_empty() {

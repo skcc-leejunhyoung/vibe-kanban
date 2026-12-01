@@ -110,45 +110,25 @@ export function resolveDefaultReasoningId(
   );
 }
 
-/**
- * Suffix appended to a model id when the "fast" service tier is enabled. The
- * backend strips it and turns on the fast tier (see codex resolve_model).
- */
-export const FAST_SUFFIX = '-fast';
-
-/**
- * Split a stored model id into its base id and whether the fast tier is on.
- * Only treats a `-fast` suffix as a fast toggle when the base model actually
- * advertises fast support, so unrelated ids ending in "-fast" pass through.
- */
-export function splitFastSuffix(
-  modelId: string | null | undefined,
-  supportsFast: (baseId: string) => boolean
-): { baseId: string | null; fast: boolean } {
-  if (!modelId) return { baseId: modelId ?? null, fast: false };
-  if (modelId.toLowerCase().endsWith(FAST_SUFFIX)) {
-    const baseId = modelId.slice(0, -FAST_SUFFIX.length);
-    if (supportsFast(baseId)) return { baseId, fast: true };
-  }
-  return { baseId: modelId, fast: false };
-}
-
-/**
- * Normalize a stored `provider/model` (or bare model) id by stripping the
- * `-fast` toggle suffix from the model part when the base model advertises fast
- * support, keeping any provider prefix. Returns the normalized id and whether
- * fast was on. Lets a preset/default model saved as `…-fast` resolve to the
- * real base model in the picker instead of a phantom `…-fast` entry.
- */
-export function normalizeFastModelId(
+/** Decode older Codex selections, including provider-scoped presets. */
+export function legacyFastSelection(
   value: string | null | undefined,
-  hasProviders: boolean,
-  supportsFast: (baseId: string) => boolean
-): { modelId: string | null; fast: boolean } {
-  if (!value) return { modelId: value ?? null, fast: false };
-  const { providerId, modelId } = parseModelId(value, hasProviders);
-  if (!modelId) return { modelId: value, fast: false };
-  const { baseId, fast } = splitFastSuffix(modelId, supportsFast);
-  const base = baseId ?? modelId;
-  return { modelId: providerId ? `${providerId}/${base}` : base, fast };
+  config: ModelSelectorConfig | null | undefined
+) {
+  const { providerId, modelId } = parseModelId(
+    value,
+    !!config?.providers.length
+  );
+  const base = modelId?.replace(/-fast$/i, '');
+  if (
+    config &&
+    base &&
+    base !== modelId &&
+    getSelectedModel(config.models, providerId, base)?.service_tiers?.some(
+      (tier) => tier.id === 'priority'
+    )
+  ) {
+    return { modelId: providerId ? `${providerId}/${base}` : base, fast: true };
+  }
+  return { modelId: value ?? null, fast: false };
 }

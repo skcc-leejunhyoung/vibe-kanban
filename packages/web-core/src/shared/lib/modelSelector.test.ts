@@ -1,97 +1,34 @@
-import { describe, it, expect } from 'vitest';
-import {
-  splitFastSuffix,
-  normalizeFastModelId,
-  FAST_SUFFIX,
-} from './modelSelector';
+import { describe, expect, it } from 'vitest';
+import type { ModelSelectorConfig } from 'shared/types';
+import { legacyFastSelection } from './modelSelector';
 
-const FAST_CAPABLE = new Set(['gpt-5.5', 'gpt-5.4', 'gpt-5.6-luna']);
-const supportsFast = (baseId: string) => FAST_CAPABLE.has(baseId.toLowerCase());
+describe('legacyFastSelection', () => {
+  const catalog: ModelSelectorConfig = {
+    providers: [
+      { id: 'openai', name: 'OpenAI' },
+      { id: 'custom', name: 'Custom' },
+    ],
+    default_model: null,
+    agents: [],
+    permissions: [],
+    models: ['openai', 'custom'].map((provider_id) => ({
+      id: 'test-model',
+      name: 'Test',
+      provider_id,
+      reasoning_options: [],
+      service_tiers:
+        provider_id === 'openai' ? [{ id: 'priority', name: 'Fast' }] : [],
+    })),
+  };
 
-describe('splitFastSuffix', () => {
-  it('strips the suffix and flags fast when the base supports it', () => {
-    expect(splitFastSuffix('gpt-5.5-fast', supportsFast)).toEqual({
-      baseId: 'gpt-5.5',
-      fast: true,
-    });
-    expect(splitFastSuffix('gpt-5.6-luna-fast', supportsFast)).toEqual({
-      baseId: 'gpt-5.6-luna',
-      fast: true,
-    });
-  });
-
-  it('leaves non-fast ids untouched', () => {
-    expect(splitFastSuffix('gpt-5.5', supportsFast)).toEqual({
-      baseId: 'gpt-5.5',
-      fast: false,
-    });
-  });
-
-  it('does not treat a -fast suffix as fast when the base is unknown', () => {
-    // Base "gpt-5.2-codex" is not fast-capable, so the id passes through.
-    expect(splitFastSuffix('gpt-5.2-codex-fast', supportsFast)).toEqual({
-      baseId: 'gpt-5.2-codex-fast',
-      fast: false,
-    });
-  });
-
-  it('handles null / undefined', () => {
-    expect(splitFastSuffix(null, supportsFast)).toEqual({
-      baseId: null,
-      fast: false,
-    });
-    expect(splitFastSuffix(undefined, supportsFast)).toEqual({
-      baseId: null,
-      fast: false,
-    });
-  });
-
-  it('exposes the suffix constant', () => {
-    expect(FAST_SUFFIX).toBe('-fast');
-  });
-});
-
-describe('normalizeFastModelId', () => {
-  it('strips a fast suffix from a bare preset/default model id', () => {
-    // Regression: a preset stored as `gpt-5.5-fast` must resolve to the real
-    // base model, not a phantom `gpt-5.5-fast` entry with no reasoning options.
-    expect(normalizeFastModelId('gpt-5.5-fast', false, supportsFast)).toEqual({
-      modelId: 'gpt-5.5',
-      fast: true,
-    });
-  });
-
-  it('strips the suffix while preserving the provider prefix', () => {
-    expect(
-      normalizeFastModelId('openai/gpt-5.5-fast', true, supportsFast)
-    ).toEqual({ modelId: 'openai/gpt-5.5', fast: true });
-  });
-
-  it('leaves a non-fast model id untouched', () => {
-    expect(normalizeFastModelId('gpt-5.5', false, supportsFast)).toEqual({
-      modelId: 'gpt-5.5',
-      fast: false,
-    });
-    expect(normalizeFastModelId('openai/gpt-5.5', true, supportsFast)).toEqual({
-      modelId: 'openai/gpt-5.5',
-      fast: false,
-    });
-  });
-
-  it('does not strip when the base is not fast-capable', () => {
-    expect(
-      normalizeFastModelId('gpt-5.2-codex-fast', false, supportsFast)
-    ).toEqual({ modelId: 'gpt-5.2-codex-fast', fast: false });
-  });
-
-  it('passes null / undefined through', () => {
-    expect(normalizeFastModelId(null, false, supportsFast)).toEqual({
-      modelId: null,
-      fast: false,
-    });
-    expect(normalizeFastModelId(undefined, true, supportsFast)).toEqual({
-      modelId: null,
-      fast: false,
-    });
+  it.each([
+    ['test-model-fast', 'test-model', true],
+    ['openai/test-model-fast', 'openai/test-model', true],
+    ['custom/test-model-fast', 'custom/test-model-fast', false],
+    ['unknown-fast', 'unknown-fast', false],
+    ['test-model', 'test-model', false],
+    [null, null, false],
+  ] as const)('resolves %s within its provider', (stored, modelId, fast) => {
+    expect(legacyFastSelection(stored, catalog)).toEqual({ modelId, fast });
   });
 });

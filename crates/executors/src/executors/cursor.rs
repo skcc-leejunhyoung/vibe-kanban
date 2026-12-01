@@ -667,6 +667,7 @@ impl StandardCodingAgentExecutor for CursorAgent {
             model_id: self.model.clone(),
             agent_id: None,
             reasoning_id: self.reasoning.clone(),
+            service_tier: None,
             sandbox_policy: None,
             permission_policy: Some(crate::model_selector::PermissionPolicy::Auto),
         }
@@ -710,7 +711,7 @@ impl StandardCodingAgentExecutor for CursorAgent {
             name: name.to_string(),
             provider_id: None,
             reasoning_options: cursor_reasoning_options(id),
-            supports_fast: false,
+            service_tiers: Vec::new(),
         })
         .collect();
 

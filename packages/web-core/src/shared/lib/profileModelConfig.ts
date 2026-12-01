@@ -49,9 +49,12 @@ type ProfileData = Record<string, unknown>;
 export function getModelSelectorProfileFields(
   executor: BaseCodingAgent
 ): string[] {
-  return [MODEL_FIELD, REASONING_FIELD[executor], AGENT_FIELD[executor]].filter(
-    (field): field is string => Boolean(field)
-  );
+  return [
+    MODEL_FIELD,
+    REASONING_FIELD[executor],
+    AGENT_FIELD[executor],
+    executor === BaseCodingAgent.CODEX ? 'service_tier' : undefined,
+  ].filter((field): field is string => Boolean(field));
 }
 
 /**
@@ -73,6 +76,11 @@ export function profileToExecutorConfig(
     executor,
     variant,
     model_id: read(MODEL_FIELD),
+    ...(executor === BaseCodingAgent.CODEX &&
+    profile &&
+    'service_tier' in profile
+      ? { service_tier: read('service_tier') }
+      : {}),
     reasoning_id: read(REASONING_FIELD[executor]),
     agent_id: read(AGENT_FIELD[executor]),
     // Permission policy is left to the raw JSON form — its profile mapping is
@@ -107,6 +115,12 @@ export function applyModelConfigToProfile(
     // A new model may not support the previously chosen effort; drop it unless
     // the same update also carries an explicit reasoning_id.
     if (!('reasoning_id' in partial)) set(reasoningField, null);
+  }
+  if (executor === BaseCodingAgent.CODEX) {
+    if (partial.service_tier !== undefined)
+      next.service_tier = partial.service_tier;
+    else if ('model_id' in partial || 'service_tier' in partial)
+      delete next.service_tier;
   }
   if ('reasoning_id' in partial) set(reasoningField, partial.reasoning_id);
   if ('agent_id' in partial) set(agentField, partial.agent_id);

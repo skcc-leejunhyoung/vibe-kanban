@@ -138,6 +138,14 @@ pub struct ExecutorConfig {
     /// Model override (e.g., "anthropic/claude-sonnet-4-20250514")
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    /// Codex service tier. Omit to inherit, use null for Standard.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "serde_with::rust::double_option"
+    )]
+    #[ts(optional, type = "string | null")]
+    pub service_tier: Option<Option<String>>,
     /// Agent mode override
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
@@ -162,6 +170,7 @@ impl ExecutorConfig {
             agent_id: None,
             reasoning_id: None,
             permission_policy: None,
+            service_tier: None,
             sandbox_policy: None,
         }
     }
@@ -177,6 +186,7 @@ impl ExecutorConfig {
     /// Returns true if any override field is set
     pub fn has_overrides(&self) -> bool {
         self.model_id.is_some()
+            || self.service_tier.is_some()
             || self.agent_id.is_some()
             || self.reasoning_id.is_some()
             || self.permission_policy.is_some()
@@ -193,6 +203,7 @@ impl From<ExecutorProfileId> for ExecutorConfig {
             agent_id: None,
             reasoning_id: None,
             permission_policy: None,
+            service_tier: None,
             sandbox_policy: None,
         }
     }

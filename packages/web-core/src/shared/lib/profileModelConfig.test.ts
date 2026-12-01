@@ -109,6 +109,7 @@ describe('getModelSelectorProfileFields', () => {
     expect(getModelSelectorProfileFields(BaseCodingAgent.CODEX)).toEqual([
       'model',
       'model_reasoning_effort',
+      'service_tier',
     ]);
     expect(getModelSelectorProfileFields(BaseCodingAgent.GEMINI)).toEqual([
       'model',

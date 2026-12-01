@@ -50,6 +50,13 @@
         "null"
       ]
     },
+    "service_tier": {
+      "description": "Codex service tier. Omit to inherit, use null for Standard.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "model_reasoning_effort": {
       "description": "Reasoning effort advertised by Codex model discovery.",
       "type": [

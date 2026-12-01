@@ -11,6 +11,13 @@ pub struct ModelProvider {
     pub name: String,
 }
 
+/// A service tier advertised by the execution host.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct ModelServiceTier {
+    pub id: String,
+    pub name: String,
+}
+
 /// Basic model information
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ModelInfo {
@@ -24,11 +31,9 @@ pub struct ModelInfo {
     /// Configurable reasoning options if supported
     #[serde(default)]
     pub reasoning_options: Vec<ReasoningOption>,
-    /// Whether this model supports a "fast" (high-throughput) service tier.
-    /// When true the frontend renders a Fast toggle that appends a `-fast`
-    /// suffix to the selected model id.
+    /// Optional speed tiers advertised for this model.
     #[serde(default)]
-    pub supports_fast: bool,
+    pub service_tiers: Vec<ModelServiceTier>,
 }
 
 /// Reasoning option (simple selectable choice).

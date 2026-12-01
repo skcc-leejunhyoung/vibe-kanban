@@ -29,9 +29,7 @@ import {
   resolveDefaultModelId,
   isModelAvailable,
   resolveDefaultReasoningId,
-  splitFastSuffix,
-  normalizeFastModelId,
-  FAST_SUFFIX,
+  legacyFastSelection,
 } from '@/shared/lib/modelSelector';
 import {
   PERSIST_KEYS,
@@ -163,36 +161,15 @@ export function ModelSelectorContainer({
     }
   }, [streamError]);
 
-  const baseConfig = streamConfig;
+  const config = streamConfig;
 
   const { hiddenKeys, isHidden } = useHiddenModels(agent);
 
-  // Fast support is a property of the real (streamed) models; build the lookup
-  // from baseConfig so it's available before we fold the preset model in below.
-  const supportsFastById = useMemo(() => {
-    const map = new Map<string, boolean>();
-    for (const model of baseConfig?.models ?? []) {
-      map.set(model.id.toLowerCase(), model.supports_fast);
-    }
-    return map;
-  }, [baseConfig?.models]);
-  const supportsFast = useCallback(
-    (baseId: string) => supportsFastById.get(baseId.toLowerCase()) ?? false,
-    [supportsFastById]
-  );
-
-  const hasProviders = (baseConfig?.providers.length ?? 0) > 0;
-
-  // A `-fast` suffix is a fast-tier toggle, not a distinct model. Normalize the
-  // preset model to its base id so the picker shows the real model (with its
-  // reasoning options + fast toggle) rather than a phantom `…-fast` entry.
-  const { modelId: presetModelNormalized, fast: presetFast } = useMemo(
-    () =>
-      normalizeFastModelId(presetOptions?.model_id, hasProviders, supportsFast),
-    [presetOptions?.model_id, hasProviders, supportsFast]
-  );
-
-  const config = baseConfig;
+  const hasProviders = !!config?.providers.length;
+  const { modelId: presetModelNormalized, fast: presetFast } =
+    legacyFastSelection(presetOptions?.model_id, config);
+  const { modelId: configModelNormalized, fast: configFast } =
+    legacyFastSelection(executorConfig?.model_id, config);
 
   const availableProviderIds = useMemo(
     () => config?.providers.map((item) => item.id) ?? [],
@@ -205,16 +182,9 @@ export function ModelSelectorContainer({
   const resolveProviderId = (value?: string | null) =>
     value ? (providerIdMap.get(value.toLowerCase()) ?? null) : null;
 
-  const { providerId: configProviderId, modelId: configModelIdRaw } = useMemo(
-    () => parseModelId(executorConfig?.model_id, hasProviders),
-    [executorConfig?.model_id, hasProviders]
-  );
-
-  // A `-fast` suffix on the stored model id is a fast-tier toggle, not a
-  // distinct model — strip it for selection/matching and track it separately.
-  const { baseId: configModelId, fast: configFast } = useMemo(
-    () => splitFastSuffix(configModelIdRaw, supportsFast),
-    [configModelIdRaw, supportsFast]
+  const { providerId: configProviderId, modelId: configModelId } = parseModelId(
+    configModelNormalized,
+    hasProviders
   );
 
   const fallbackProviderId = availableProviderIds[0] ?? null;
@@ -268,14 +238,16 @@ export function ModelSelectorContainer({
         );
   })();
 
-  // Fast is on when the winning selected-model source (session override, then
-  // preset) carried the `-fast` toggle; the default model never does.
-  const fastEnabled =
-    configModelId != null
-      ? configFast
-      : resolvedPresetModelId != null
-        ? presetFast
-        : false;
+  const tierSource =
+    configModelId || executorConfig?.service_tier !== undefined
+      ? executorConfig
+      : presetOptions;
+  const selectedTier =
+    tierSource?.service_tier !== undefined
+      ? tierSource.service_tier
+      : (configModelId ? configFast : presetFast)
+        ? 'priority'
+        : undefined;
 
   const selectedModel = config
     ? getSelectedModel(config.models, selectedProviderId, selectedModelId)
@@ -518,17 +490,17 @@ export function ModelSelectorContainer({
     onOverrideChange({ permission_policy: policy });
   };
 
-  const handleFastToggle = (next: boolean) => {
+  const handleTierChange = (tier: string | null | undefined) => {
     if (!selectedModelId) return;
-    const id = next ? `${selectedModelId}${FAST_SUFFIX}` : selectedModelId;
     const modelOverride = selectedProviderId
-      ? `${selectedProviderId}/${id}`
-      : id;
+      ? `${selectedProviderId}/${selectedModelId}`
+      : selectedModelId;
     // Same model, different tier: carry the stored effort so the model-change
     // reset in the override setters doesn't drop it. Not selectedReasoningId —
     // its display-only fallback would pin a default into Settings profiles.
     onOverrideChange({
       model_id: modelOverride,
+      service_tier: tier,
       reasoning_id: executorConfig?.reasoning_id ?? null,
     });
   };
@@ -601,6 +573,14 @@ export function ModelSelectorContainer({
   const modelLabel = reasoningLabel
     ? `${modelLabelBase} · ${reasoningLabel}`
     : modelLabelBase;
+
+  const tierOptions = [
+    { id: undefined, name: t('modelSelector.hostDefault') },
+    { id: null, name: t('modelSelector.standard') },
+    ...(displaySelectedModel?.service_tiers ?? []),
+  ];
+  const tierLabel =
+    tierOptions.find((tier) => tier.id === selectedTier)?.name ?? selectedTier;
 
   const agentLabel = selectedAgentId
     ? (config.agents.find((entry) => entry.id === selectedAgentId)?.label ??
@@ -710,29 +690,28 @@ export function ModelSelectorContainer({
         />
       )}
 
-      {showModelSelector && displaySelectedModel?.supports_fast && (
+      {agent === BaseCodingAgent.CODEX && displaySelectedModel && (
         <DropdownMenu>
           <DropdownMenuTriggerButton
             variant={variant}
             size="sm"
             icon={LightningIcon}
-            label={fastEnabled ? t('modelSelector.fast') : undefined}
+            label={tierLabel ?? undefined}
             showCaret={false}
           />
           <DropdownMenuContent align="start">
-            <DropdownMenuLabel>{t('modelSelector.fast')}</DropdownMenuLabel>
-            <DropdownMenuItem
-              icon={fastEnabled ? CheckIcon : undefined}
-              onClick={() => handleFastToggle(true)}
-            >
-              {t('modelSelector.fastOn')}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              icon={!fastEnabled ? CheckIcon : undefined}
-              onClick={() => handleFastToggle(false)}
-            >
-              {t('modelSelector.fastOff')}
-            </DropdownMenuItem>
+            <DropdownMenuLabel>
+              {t('modelSelector.serviceTier')}
+            </DropdownMenuLabel>
+            {tierOptions.map((tier) => (
+              <DropdownMenuItem
+                key={tier.id ?? tier.name}
+                icon={tier.id === selectedTier ? CheckIcon : undefined}
+                onClick={() => handleTierChange(tier.id)}
+              >
+                {tier.name}
+              </DropdownMenuItem>
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
       )}

@@ -9,10 +9,7 @@ use codex_app_server_protocol::{
     ConfigEdit, ConfigReadResponse, GetAccountTokenUsageResponse, JSONRPCNotification,
     MergeStrategy, ReviewTarget,
 };
-use codex_protocol::{
-    config_types::ServiceTier,
-    protocol::{AgentMessageEvent, ErrorEvent, EventMsg},
-};
+use codex_protocol::protocol::{AgentMessageEvent, ErrorEvent, EventMsg};
 use serde_json::json;
 
 use super::{
@@ -187,7 +184,10 @@ pub(super) fn hardcoded_slash_commands() -> Vec<SlashCommandDescription> {
             "permissions",
             "view permissions; /permissions auto|supervised|plan|dont_ask in the Vibe composer",
         ),
-        ("fast", "toggle fast mode; /fast on, off, or status"),
+        (
+            "fast",
+            "select service tier; /fast on, off, ultrafast, or status",
+        ),
         ("help", "show supported commands"),
     ]
     .into_iter()
@@ -235,7 +235,7 @@ pub enum CodexSlashCommand {
     Help,
     Settings,
     Invalid { message: String },
-    Fast { enable: Option<bool>, status: bool },
+    Fast(FastAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +243,24 @@ pub enum UsageView {
     Daily,
     Weekly,
     Cumulative,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FastAction {
+    Toggle,
+    Status,
+    Standard,
+    Fast,
+    Ultrafast,
+}
+
+fn tier_label(tier: Option<&str>) -> &str {
+    match tier {
+        None | Some("default") => "Standard",
+        Some("priority" | "fast") => "Fast",
+        Some("ultrafast") => "Ultrafast",
+        Some(other) => other,
+    }
 }
 
 impl CodexSlashCommand {
@@ -329,33 +347,13 @@ impl CodexSlashCommand {
                     cmd.name
                 ),
             }),
-            "fast"
-                if !matches!(
-                    cmd.arguments,
-                    "" | "status"
-                        | "on"
-                        | "true"
-                        | "1"
-                        | "yes"
-                        | "enable"
-                        | "off"
-                        | "false"
-                        | "0"
-                        | "no"
-                        | "disable"
-                ) =>
-            {
-                Some(Self::Invalid {
-                    message: "Usage: `/fast [on|off|status]`".to_string(),
-                })
-            }
-            "fast" => Some(Self::Fast {
-                status: matches!(cmd.arguments.trim(), "status"),
-                enable: match cmd.arguments.trim() {
-                    "on" | "true" | "1" | "yes" | "enable" => Some(true),
-                    "off" | "false" | "0" | "no" | "disable" => Some(false),
-                    _ => None,
-                },
+            "fast" => Some(match cmd.arguments.trim() {
+                "" => Self::Fast(FastAction::Toggle),
+                "status" => Self::Fast(FastAction::Status),
+                "on" | "true" | "1" | "yes" | "enable" => Self::Fast(FastAction::Fast),
+                "off" | "false" | "0" | "no" | "disable" => Self::Fast(FastAction::Standard),
+                "ultrafast" => Self::Fast(FastAction::Ultrafast),
+                _ => Self::Invalid { message: "Usage: `/fast [on|off|ultrafast|status]`".into() },
             }),
             name if NATIVE_COMMANDS.contains(&name) => Some(Self::Invalid { message: native_command_guidance(name) }),
             _ => None,
@@ -442,7 +440,7 @@ impl Codex {
                     self.handle_app_server_slash_command(current_dir, command, None, env)
                         .await
                 }
-                CodexSlashCommand::Fast { .. } => {
+                CodexSlashCommand::Fast(_) => {
                     self.handle_app_server_slash_command(current_dir, command, session_id, env)
                         .await
                 }
@@ -483,10 +481,6 @@ impl Codex {
         let command_parts = self.build_command_builder()?.build_initial()?;
         let session_id = session_id.map(|s| s.to_string());
         let mut thread_start_params = self.build_thread_start_params(current_dir, env);
-        let session_fast = thread_start_params
-            .service_tier
-            .as_ref()
-            .map(|tier| tier.as_deref() == Some(ServiceTier::Fast.request_value()));
         let cwd = current_dir.to_path_buf();
         let discard_from_turn = self.discard_from_turn.clone();
 
@@ -518,7 +512,7 @@ impl Codex {
                     }
                     CodexSlashCommand::Status => {
                         let message =
-                            fetch_status_message(&client, session_id.as_deref(), session_fast)
+                            fetch_status_message(&client, session_id.as_deref(), thread_start_params.service_tier.as_ref())
                                 .await?;
                         log_event_raw(client.log_writer(), message).await?;
                         exit_signal_tx
@@ -572,64 +566,46 @@ impl Codex {
                         log_event_raw(client.log_writer(), lines.join("\n")).await?;
                         exit_signal_tx.send_exit_signal(ExecutorExitResult::Success).await;
                     }
-                    CodexSlashCommand::Fast { enable, status } => {
-                        // Read current config to support toggle
-                        let current_is_fast = client
-                            .config_read(None, false)
-                            .await?
-                            .config.service_tier
-                            .and_then(|t| ServiceTier::from_request_value(&t))
-                            .map(|t| matches!(t, ServiceTier::Fast))
-                            .unwrap_or(false);
-                        let current_is_fast = session_fast.unwrap_or(current_is_fast);
-                        if status {
-                            let message = if current_is_fast {
-                                "**Fast mode is enabled.**".to_string()
-                            } else {
-                                "**Fast mode is disabled.**".to_string()
-                            };
-                            log_event_raw(client.log_writer(), message).await?;
-                            exit_signal_tx
-                                .send_exit_signal(ExecutorExitResult::Success)
-                                .await;
-                            return Ok(());
+                    CodexSlashCommand::Fast(action) => {
+                        let config = client.config_read(Some(cwd.to_string_lossy().into_owned()), false).await?.config;
+                        let current = thread_start_params.service_tier.as_ref()
+                            .unwrap_or(&config.service_tier).as_deref();
+                        let tier = match action {
+                            FastAction::Status => {
+                                let message = format!("**Service tier:** {}", tier_label(current));
+                                log_event_raw(client.log_writer(), message).await?;
+                                exit_signal_tx.send_exit_signal(ExecutorExitResult::Success).await;
+                                return Ok(());
+                            }
+                            FastAction::Standard => None,
+                            FastAction::Fast => Some("priority"),
+                            FastAction::Ultrafast => Some("ultrafast"),
+                            FastAction::Toggle if matches!(current, Some("priority" | "fast" | "ultrafast")) => None,
+                            FastAction::Toggle => Some("priority"),
+                        };
+                        if let Some(tier) = tier {
+                            let models = collect_model_pages(|cursor| client.model_list(cursor)).await?;
+                            let model_id = thread_start_params.model.as_ref().or(config.model.as_ref());
+                            let model = models.iter().find(|m| model_id.map_or(m.is_default, |id| *id == m.model));
+                            if !model.is_some_and(|m| super::advertised_service_tiers(m).iter().any(|t| t.id == tier)) {
+                                return Err(ExecutorError::Io(std::io::Error::other(format!("Selected model does not advertise the {tier} service tier"))));
+                            }
                         }
-                        let want_fast = match enable {
-                            Some(v) => v,
-                            None => !current_is_fast, // toggle
-                        };
-                        // Persist service_tier to codex config via config/batchWrite
-                        let config_value = if want_fast {
-                            json!(ServiceTier::Fast.request_value())
-                        } else {
-                            json!(null)
-                        };
-                        client
-                            .config_batch_write(vec![ConfigEdit {
-                                key_path: "service_tier".to_string(),
-                                value: config_value,
-                                merge_strategy: MergeStrategy::Replace,
-                            }])
-                            .await?;
-                        // Fork current session with new tier if one is active
+                        // Composer settings are saved in ExecutorConfig. Direct CLI commands
+                        // keep their native config-write behavior when there is no thread.
                         if let Some(old_thread_id) = session_id {
-                            let service_tier = if want_fast {
-                                Some(Some(ServiceTier::Fast.request_value().to_string()))
-                            } else {
-                                Some(None)
-                            };
-                            let mut fork_params =
-                                fork_params_from(old_thread_id, thread_start_params);
-                            fork_params.service_tier = service_tier;
-                            fork_params.before_turn_id = discard_from_turn;
-                            client.thread_fork(fork_params).await?;
-                        }
-                        let message = if want_fast {
-                            "**Fast mode enabled.** Inference runs at higher speed (2× plan usage)."
-                                .to_string()
+                            let mut fork = fork_params_from(old_thread_id, thread_start_params);
+                            fork.service_tier = Some(tier.map(str::to_owned));
+                            fork.before_turn_id = discard_from_turn;
+                            client.thread_fork(fork).await?;
                         } else {
-                            "**Fast mode disabled.**".to_string()
-                        };
+                            client.config_batch_write(vec![ConfigEdit {
+                                key_path: "service_tier".to_string(),
+                                value: json!(tier),
+                                merge_strategy: MergeStrategy::Replace,
+                            }]).await?;
+                        }
+                        let message = format!("**Service tier:** {}", tier_label(tier));
                         log_event_raw(client.log_writer(), message).await?;
                         exit_signal_tx
                             .send_exit_signal(ExecutorExitResult::Success)
@@ -932,7 +908,7 @@ async fn fetch_diff_message(current_dir: &Path, env: &ExecutionEnv) -> Result<St
 async fn fetch_status_message(
     client: &AppServerClient,
     thread_id: Option<&str>,
-    session_fast: Option<bool>,
+    session_tier: Option<&Option<String>>,
 ) -> Result<String, ExecutorError> {
     let mut lines = vec!["# Session Status\n".to_string()];
 
@@ -987,16 +963,12 @@ async fn fetch_status_message(
         lines.push("_Config unavailable_".to_string());
     }
 
-    // Show fast mode
-    let global_fast = config_resp
-        .as_ref()
-        .and_then(|r| r.config.service_tier.as_ref())
-        .and_then(|t| ServiceTier::from_request_value(t))
-        .map(|t| matches!(t, ServiceTier::Fast))
-        .unwrap_or(false);
-    if session_fast.unwrap_or(global_fast) {
-        lines.push("- **Service Tier**: `fast ⚡`".to_string());
-    }
+    let tier = session_tier.map(Option::as_deref).unwrap_or_else(|| {
+        config_resp
+            .as_ref()
+            .and_then(|r| r.config.service_tier.as_deref())
+    });
+    lines.push(format!("- **Service Tier**: `{}`", tier_label(tier)));
 
     // Thread info
     if let Some(thread_id) = thread_id {
@@ -1806,42 +1778,17 @@ done"#,
     }
 
     #[test]
-    fn parses_fast_enable_and_disable() {
-        assert!(matches!(
-            CodexSlashCommand::parse("/fast on"),
-            Some(CodexSlashCommand::Fast {
-                enable: Some(true),
-                status: false,
-            })
-        ));
-        assert!(matches!(
-            CodexSlashCommand::parse("/fast off"),
-            Some(CodexSlashCommand::Fast {
-                enable: Some(false),
-                status: false,
-            })
-        ));
-    }
-
-    #[test]
-    fn parses_fast_status() {
-        assert!(matches!(
-            CodexSlashCommand::parse("/fast status"),
-            Some(CodexSlashCommand::Fast {
-                enable: None,
-                status: true,
-            })
-        ));
-    }
-
-    #[test]
-    fn parses_fast_toggle_without_argument() {
-        assert!(matches!(
-            CodexSlashCommand::parse("/fast"),
-            Some(CodexSlashCommand::Fast {
-                enable: None,
-                status: false,
-            })
-        ));
+    fn parses_fast_actions() {
+        for (prompt, expected) in [
+            ("/fast", FastAction::Toggle),
+            ("/fast on", FastAction::Fast),
+            ("/fast off", FastAction::Standard),
+            ("/fast ultrafast", FastAction::Ultrafast),
+            ("/fast status", FastAction::Status),
+        ] {
+            assert!(
+                matches!(CodexSlashCommand::parse(prompt), Some(CodexSlashCommand::Fast(actual)) if actual == expected)
+            );
+        }
     }
 }

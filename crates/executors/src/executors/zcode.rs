@@ -1119,7 +1119,7 @@ fn model_config(catalog: &Value) -> Result<ModelSelectorConfig, ExecutorError> {
                     })
                 })
                 .collect(),
-            supports_fast: false,
+            service_tiers: Vec::new(),
         });
     }
     if config.models.is_empty() {

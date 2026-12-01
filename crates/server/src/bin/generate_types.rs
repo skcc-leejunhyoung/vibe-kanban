@@ -387,6 +387,7 @@ fn generate_types_content() -> String {
         executors::logs::ToolStatus::decl(),
         executors::logs::utils::patch::PatchType::decl(),
         executors::model_selector::ModelInfo::decl(),
+        executors::model_selector::ModelServiceTier::decl(),
         executors::model_selector::ReasoningOption::decl(),
         executors::model_selector::ModelProvider::decl(),
         executors::model_selector::AgentInfo::decl(),

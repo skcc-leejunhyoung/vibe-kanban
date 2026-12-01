@@ -733,9 +733,9 @@
     "model": "모델",
     "groupByProvider": "공급자별 그룹화",
     "filterModels": "이름 또는 ID로 필터링…",
-    "fast": "Fast",
-    "fastOn": "Fast 켜짐",
-    "fastOff": "Fast 꺼짐"
+    "serviceTier": "서비스 티어",
+    "hostDefault": "호스트 기본값",
+    "standard": "Standard"
   },
   "crashScreen": {
     "title": "문제가 발생했습니다",

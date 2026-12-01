@@ -232,6 +232,7 @@ impl StandardCodingAgentExecutor for Gemini {
             model_id: self.model.clone(),
             agent_id: None,
             reasoning_id: None,
+            service_tier: None,
             sandbox_policy: None,
             permission_policy: Some(if self.yolo.unwrap_or(false) {
                 PermissionPolicy::Auto
@@ -254,21 +255,21 @@ impl StandardCodingAgentExecutor for Gemini {
                         name: "Gemini 3.1 Pro Preview".to_string(),
                         provider_id: None,
                         reasoning_options: vec![],
-                        supports_fast: false,
+                        service_tiers: Vec::new(),
                     },
                     ModelInfo {
                         id: "gemini-3-pro-preview".to_string(),
                         name: "Gemini 3 Pro".to_string(),
                         provider_id: None,
                         reasoning_options: vec![],
-                        supports_fast: false,
+                        service_tiers: Vec::new(),
                     },
                     ModelInfo {
                         id: "gemini-3-flash-preview".to_string(),
                         name: "Gemini 3 Flash".to_string(),
                         provider_id: None,
                         reasoning_options: vec![],
-                        supports_fast: false,
+                        service_tiers: Vec::new(),
                     },
                 ],
                 default_model: Some("gemini-3-pro-preview".to_string()),
