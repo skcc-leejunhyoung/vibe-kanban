@@ -146,11 +146,19 @@ const CONNECTING = 0;
 const OPEN = 1;
 const CLOSED = 3;
 
-/** Only the workspace draft has opted into persistent account-relay SSE. */
 export function isWorkspaceDraftStream(path: string): boolean {
   const pathname = path.split('?', 1)[0];
   return /\/api\/(?:host\/[^/]+\/)?scratch\/DRAFT_WORKSPACE\/[^/]+\/stream\/(?:ws|sse)$/.test(
     pathname
+  );
+}
+
+export function isPersistentWorkspaceStream(path: string): boolean {
+  return (
+    isWorkspaceDraftStream(path) ||
+    /\/api\/(?:host\/[^/]+\/)?workspaces\/streams\/(?:ws|sse)$/.test(
+      path.split('?', 1)[0]
+    )
   );
 }
 
@@ -282,10 +290,10 @@ export function openSseAsWebSocket(
     if (closed) return;
     // Older discovery endpoints signal successful completion by HTTP EOF after Ready.
     if (finishDiscoveryAtEof) fireMessage('{"finished":true}');
-    // Finite streams may end at EOF. An active draft needs a fresh snapshot.
+    // Workspace lists and drafts need a fresh snapshot after an unexpected EOF.
     socket.readyState = CLOSED;
     fireClose(
-      isWorkspaceDraftStream(url)
+      isPersistentWorkspaceStream(url)
         ? { wasClean: false }
         : { code: 1000, wasClean: true }
     );

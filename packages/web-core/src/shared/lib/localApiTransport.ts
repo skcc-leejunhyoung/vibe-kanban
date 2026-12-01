@@ -1,7 +1,7 @@
 import { getCurrentHostId } from '@/shared/providers/HostIdProvider';
 import {
   isExecutorDiscoveryStream,
-  isWorkspaceDraftStream,
+  isPersistentWorkspaceStream,
   openSseAsWebSocket,
   shouldUseSseStream,
   toSseUrl,
@@ -153,7 +153,7 @@ const defaultTransport: LocalApiTransport = {
       // finite SSE response delivers the same options and ends at HTTP EOF.
       if (
         target &&
-        (isWorkspaceDraftStream(target.path) ||
+        (isPersistentWorkspaceStream(target.path) ||
           isExecutorDiscoveryStream(target.path))
       ) {
         return openSseAsWebSocket(

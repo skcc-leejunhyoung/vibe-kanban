@@ -6,7 +6,10 @@ import {
   applyUpsertPatchBatch,
 } from '@/shared/lib/jsonPatch';
 import { streamTiming } from '@/shared/lib/streamTiming';
-import { isWorkspaceDraftStream } from '@/shared/lib/sseStream';
+import {
+  isPersistentWorkspaceStream,
+  isWorkspaceDraftStream,
+} from '@/shared/lib/sseStream';
 import { openLocalApiStream } from '@/shared/lib/localApiTransport';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import {
@@ -285,7 +288,7 @@ export const useJsonPatchWsStream = <T extends object>(
     const connectionGeneration =
       connectionHealthRef.current.startConnection(streamKey);
 
-    const persistentDraft = isWorkspaceDraftStream(endpoint);
+    const persistent = isPersistentWorkspaceStream(endpoint);
     let isReady = false;
     const recordConnectionFailure = () => {
       if (
@@ -308,7 +311,7 @@ export const useJsonPatchWsStream = <T extends object>(
           await Promise.resolve();
           signal.throwIfAborted();
           const started = performance.now();
-          const route = persistentDraft
+          const route = isWorkspaceDraftStream(endpoint)
             ? 'workspace-draft'
             : serverClosesOnFinished
               ? 'executor-options'
@@ -555,7 +558,7 @@ export const useJsonPatchWsStream = <T extends object>(
 
             if (signal.aborted || finishedRef.current) return;
             if (
-              !persistentDraft &&
+              !persistent &&
               !serverClosesOnFinished &&
               evt?.code === 1000 &&
               evt.wasClean

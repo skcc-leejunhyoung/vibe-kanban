@@ -110,6 +110,10 @@ describe('account transport', () => {
       '/api/agents/discovered-options/ws?executor=CODEX',
       '/api/agents/discovered-options/sse?executor=CODEX',
     ],
+    [
+      '/api/workspaces/streams/ws?archived=true',
+      '/api/workspaces/streams/sse?archived=true',
+    ],
   ])(
     'reads %s by signed SSE even on a plain HTTP page',
     async (path, ssePath) => {

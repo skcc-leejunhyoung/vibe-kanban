@@ -216,11 +216,21 @@ describe('openSseAsWebSocket', () => {
     }
   );
 
-  it.each([{ chunks: [] }, { chunks: ['event: ready\ndata: true\n\n'] }])(
-    'reports EOF on a persistent workspace draft for $chunks',
-    async ({ chunks }) => {
+  it.each([
+    { path: '/api/scratch/DRAFT_WORKSPACE/example/stream/sse', chunks: [] },
+    {
+      path: '/api/scratch/DRAFT_WORKSPACE/example/stream/sse',
+      chunks: ['event: ready\ndata: true\n\n'],
+    },
+    {
+      path: '/api/host/example/workspaces/streams/sse?archived=true',
+      chunks: ['event: ready\ndata: true\n\n'],
+    },
+  ])(
+    'reports EOF on a persistent stream at $path',
+    async ({ path, chunks }) => {
       const socket = openSseAsWebSocket(
-        '/api/scratch/DRAFT_WORKSPACE/example/stream/sse',
+        path,
         async () => new Response(bodyOf(chunks))
       );
       const closed = vi.fn();

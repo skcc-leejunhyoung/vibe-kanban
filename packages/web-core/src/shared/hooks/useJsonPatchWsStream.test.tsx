@@ -195,35 +195,38 @@ describe('stream subscription identity', () => {
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
 
-  it('retries a direct draft closed cleanly before its snapshot and Ready', async () => {
-    const hook = await renderHook(() =>
-      useJsonPatchWsStream(
-        '/api/scratch/DRAFT_WORKSPACE/draft/stream/ws',
-        true,
-        initialData,
-        { reportInitialFailure: true }
-      )
-    );
-    await act(() => {
-      const ws = FakeWebSocket.instances[0];
-      ws.open();
-      ws.disconnect(1000, true);
-    });
-    expect(hook.result.error).toBe('Connection failed');
-    expect(hook.result.isInitialized).toBe(false);
-    await act(async () => vi.advanceTimersByTimeAsync(2000));
-    expect(FakeWebSocket.instances).toHaveLength(2);
-    await act(() => {
-      const ws = FakeWebSocket.instances[1];
-      ws.open();
-      ws.message({
-        JsonPatch: [{ op: 'add', path: '/entries/-', value: 'restored' }],
+  it.each([
+    '/api/scratch/DRAFT_WORKSPACE/draft/stream/ws',
+    '/api/host/example/workspaces/streams/ws?archived=false',
+  ])(
+    'retries a persistent subscription to %s closed cleanly before its snapshot and Ready',
+    async (endpoint) => {
+      const hook = await renderHook(() =>
+        useJsonPatchWsStream(endpoint, true, initialData, {
+          reportInitialFailure: true,
+        })
+      );
+      await act(() => {
+        const ws = FakeWebSocket.instances[0];
+        ws.open();
+        ws.disconnect(1000, true);
       });
-      ws.message({ Ready: true });
-    });
-    expect(hook.result.data?.entries).toEqual(['restored']);
-    expect(hook.result.error).toBeNull();
-  });
+      expect(hook.result.error).toBe('Connection failed');
+      expect(hook.result.isInitialized).toBe(false);
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      await act(() => {
+        const ws = FakeWebSocket.instances[1];
+        ws.open();
+        ws.message({
+          JsonPatch: [{ op: 'add', path: '/entries/-', value: 'restored' }],
+        });
+        ws.message({ Ready: true });
+      });
+      expect(hook.result.data?.entries).toEqual(['restored']);
+      expect(hook.result.error).toBeNull();
+    }
+  );
 
   it.each([true, false])(
     'only treats a discovery WebSocket close after Finished as terminal (Finished %s)',
