@@ -769,6 +769,37 @@ class PeriodicTests(unittest.TestCase):
             'synthetic/gadgets#17', 'synthetic/gadgets#18', 'synthetic/gadgets#19', 'synthetic/widgets#20',
         })
 
+    def test_dispatch_repository_recovery_uses_the_same_session_and_pr(self):
+        gate, calls, values = self.fixture()
+        session = '20000000-0000-4000-8000-000000000001'
+        other_session = '20000000-0000-4000-8000-000000000002'
+        self.config.update(readRepositories=['synthetic/gadgets'],
+                           repositoryAliases={'synthetic/old-gadgets': 'synthetic/gadgets'})
+        original = {'session': session.upper(), 'pr': 17}
+        values['dispatch']['requests'].update({
+            'inferred': original,
+            'other-session': {'session': other_session, 'pr': 17},
+            'explicit': {'session': session, 'pr': 19, 'auto_repo': 'synthetic/widgets'},
+        })
+        reviews = {
+            'synthetic/gadgets#17': {'session_id': session},
+            'synthetic/old-gadgets#17': {'session_id': session},
+            'synthetic/gadgets#19': {'session_id': session},
+            'synthetic/gadgets#20': {'session_id': other_session},
+        }
+        values[os.path.join(self.folder, 'pr-reviews.json')] = {'reviews': reviews}
+        self.assertEqual(gate(['periodic due'])[1]['status'], 'handled')
+        request, = [body for name, body in calls if name == 'request']
+        self.assertEqual(set(request['registryIndex']['byPr']), {
+            'synthetic/gadgets#17', 'synthetic/widgets#17', 'synthetic/widgets#19',
+        })
+        self.assertEqual({(row['repository'], row['number']) for row in request['tracked']}, {
+            ('synthetic/gadgets', 17), ('synthetic/widgets', 17), ('synthetic/widgets', 19),
+        })
+        self.assertNotIn('repo', original)
+        reviews['synthetic/widgets#17'] = {'session_id': session}
+        self.assertEqual(gate(['periodic due'])[1]['system_one_fallback'], 'reconciliation_unavailable')
+
     def test_one_agent_checkpoint_establishes_a_quiet_baseline(self):
         _, _, values = self.fixture()
         self.config['projectId'] = '20000000-0000-4000-8000-000000000001'

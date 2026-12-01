@@ -41,6 +41,27 @@ def registry_repository(row, config):
     return row.get('repo') or row.get('repository') or row.get('auto_repo') or config.get('defaultRepository')
 
 
+def dispatch_repositories(requests, reviews, config):
+    aliases = {old.lower(): new.lower() for old, new in (config.get('repositoryAliases') or {}).items()}
+    by_session_pr = {}
+    for ref, review in reviews.items():
+        match = re.fullmatch(r'([\w.-]+/[\w.-]+)#([1-9]\d*)', ref)
+        session = review.get('session_id') if isinstance(review, dict) else None
+        if match and isinstance(session, str) and UUID.fullmatch(session):
+            repo, number = match.groups()
+            by_session_pr.setdefault((session.lower(), number), set()).add(aliases.get(repo.lower(), repo.lower()))
+    resolved = {}
+    for key, row in requests.items():
+        session = row.get('session')
+        candidates = by_session_pr.get((session.lower(), str(row['pr']).lstrip('#'))) if isinstance(session, str) else None
+        if not any(row.get(field) for field in ('repo', 'repository', 'auto_repo')) and candidates:
+            if len(candidates) != 1:
+                raise ValueError('ambiguous dispatch repository')
+            row = {**row, 'repo': next(iter(candidates))}
+        resolved[key] = row
+    return resolved
+
+
 def registry_index(stable, config):
     by_pr, unscoped = {}, []
     for group, entries in stable.items():
@@ -78,6 +99,10 @@ def registry(ap, config, *, schedule=None):
     periodic_keys = {'delegate:' + key for key, task in tasks.items() if task.get('kind') == 'periodic'}
     requests = {key: item for key, item in dispatch.get('requests', {}).items()
                 if item.get('pr') and key not in periodic_keys and item.get('session') not in periodic_sessions}
+    reviews = ap['load'](os.path.join(ap['AP'], 'pr-reviews.json'), {})
+    review_rows = reviews.get('reviews') if isinstance(reviews, dict) else None
+    if isinstance(review_rows, dict):
+        requests = dispatch_repositories(requests, review_rows, config)
     refs = list(config.get('tracked', []))
     board_entries = [{**row, 'pr': row.get('pr', key)} for key, row in board.get('rows', {}).items()]
     entries = board_entries + rows(requests)
@@ -137,8 +162,7 @@ def registry(ap, config, *, schedule=None):
     # Host facts cover only the review sessions this registry tracks; other
     # workspaces change with the user's own work.
     sessions = {row.get('session') for row in rows(requests)}
-    reviews = ap['load'](os.path.join(ap['AP'], 'pr-reviews.json'), {})
-    sessions |= {row.get('session_id') for row in rows(reviews.get('reviews') if isinstance(reviews, dict) else None)
+    sessions |= {row.get('session_id') for row in rows(review_rows)
                  if isinstance(row, dict)}
     for key in ap['PENDING_KEYS']:
         sessions |= {row.get('session_id') for row in rows(schedule.get(key, [])) if isinstance(row, dict)}
