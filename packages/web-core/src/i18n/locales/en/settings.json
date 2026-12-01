@@ -1048,7 +1048,7 @@
       "reviewRepositoriesHelp": "Leave empty to discover related PR activity automatically and import review requests from the primary repository. Review imports include existing open requests on the first poll.",
       "reviewProjects": "Review issue project per repository",
       "reviewProjectsHelp": "A repository uses its own choice, else its owner/* choice, else the default destination project.",
-      "reviewProjectDefault": "Default destination project",
+      "reviewProjectDefault": "Not set",
       "reviewRepositoriesInvalid": "Use explicit owner/repo names, one per line.",
       "reviewPrs": "Import my review requests"
     }

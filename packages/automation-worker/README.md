@@ -339,12 +339,18 @@ miss would never be re-tried.
   id>"}`. An exact `owner/repo` beats its `owner/*` pattern; unmapped
   repositories use the destination connector's `projectId`. A mapped project
   uses its own `review` tag (created if missing) and its "To do" status (else
-  its first visible status). The settings editor offers a project per listed
-  repository and owner, or set it with `vk automation connectors upsert`.
-  To move an existing review issue to a newly mapped project, move the issue
-  first, then save the mapping: the worker adopts any id the PR's issue has
-  had once it is in the mapped project. Saving the mapping first creates a new
-  issue in the mapped project and leaves the old one.
+  its first visible status). PR comment notifications for a mapped repository
+  are filed under the mapped project, where its PR is linked. The settings
+  editor offers a project per listed repository and owner. With
+  `vk automation connectors upsert`, send the whole connector (from
+  `vk automation status --json`) plus the map: an upsert replaces the config,
+  and only PR activity cursors are carried over.
+  Vibe cannot move an issue between projects. Mapping a repository whose PRs
+  are already tracked creates one review issue per open PR in the mapped
+  project on the next poll (with a new review notification) and leaves the
+  old issue and its links untouched; relink any review workspace to the new
+  issue and delete the old one. Autopilot reconciliation of a mapped project
+  needs a `vibe_kanban` connector whose `projectId` is that project.
   Imported PRs are tagged `review` in Vibe before the PR is linked: linking an
   open PR moves an untagged issue to "In review", and the server only sends the
   review-ready notification for an issue still in "To do". If the link fails,

@@ -1945,34 +1945,38 @@ test("a mapped repository's review PR is tracked in its project across polls", a
   );
 });
 
-test("moving a review issue to the newly mapped project adopts it without a duplicate", async () => {
+test("mapping an already tracked repository creates one issue in the new project and leaves the old one", async () => {
   const h = harness();
   await h.poll();
-  const [[id, issue]] = [...h.store.issues];
-  assert.equal(issue.project_id, h.target.config.projectId);
-  // The user moves the issue (its PR link follows the issue) before mapping.
-  issue.project_id = mappedProject;
-  for (const link of h.store.links) link.project_id = mappedProject;
-  let result = await h.poll();
-  assert.equal(result.open[0].status, "link_pending");
-  assert.equal(h.store.issues.size, 1);
+  const [[prior]] = [...h.store.issues];
+  // Vibe cannot move an issue between projects: the mapped project gets its own issue.
   h.github.config.reviewProjectMap = { "example/search": mappedProject };
-  result = await h.poll();
+  let result = await h.poll();
+  const id = githubReviewIssueId(mappedProject, pr.html_url);
   assert.equal(result.open[0].status, "tracked");
   assert.equal(result.open[0].issueId, id);
-  assert.equal(result.open[0].targets[0].projectId, mappedProject);
-  assert.equal(h.store.issues.size, 1);
-  assert.equal(h.github.config.reviewPrTargets[`${repository}#42`]["import:vibe-default"].issueId, id);
-  // The issue's own deterministic id from the old project is also adopted after a restart.
-  const resumed = harness({ state: structuredClone(h.state), store: h.store });
-  delete resumed.target.config.reviewPrIssueMap;
-  delete resumed.target.config.issueMap;
-  resumed.github.config.reviewPrTargets = {};
-  resumed.github.config.reviewPrRuleReceipts = {};
-  h.store.links.length = 0;
-  result = await resumed.poll();
+  assert.equal(h.store.issues.get(id).project_id, mappedProject);
+  assert.equal(h.store.issues.get(prior).project_id, h.target.config.projectId);
+  assert.deepEqual(h.reviewNotifications, [prior, id]);
+  for (let poll = 0; poll < 2; poll += 1) result = await h.poll();
+  const restarted = harness({ state: structuredClone(h.state), store: h.store });
+  result = await restarted.poll();
   assert.equal(result.open[0].issueId, id);
-  assert.equal(h.store.issues.size, 1);
+  assert.equal(h.store.issues.size, 2);
+  assert.deepEqual(h.reviewNotifications, [prior, id]);
+});
+
+test("PR comment notifications use the repository's mapped project", async () => {
+  const h = harness();
+  vm.runInContext(functionSource("createVibePullRequestCommentNotification"), h.context);
+  h.github.config.reviewProjectMap = { "example/*": mappedProject };
+  const sent = [];
+  h.context.vibeApi = async (_, method, endpoint, payload) => sent.push(payload.project_id);
+  for (const url of [pr.html_url, "https://github.com/other/app/pull/3"])
+    await h.context.createVibePullRequestCommentNotification("vibe-default", {
+      pullRequestUrl: url, pullRequestNumber: 1, actorName: "fixture-author",
+    });
+  assert.deepEqual(sent, [mappedProject, h.target.config.projectId]);
 });
 
 test("reviewProjectMap rejects anything but owner/repo or owner/* to a project id", () => {

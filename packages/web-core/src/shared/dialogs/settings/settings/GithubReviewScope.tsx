@@ -52,10 +52,7 @@ export function GithubReviewProjectFields({
   const options = [
     {
       value: '',
-      label: t(
-        'settings.automation.reviewProjectDefault',
-        'Default destination project'
-      ),
+      label: t('settings.automation.reviewProjectDefault', 'Not set'),
     },
     ...projects.map((project) => ({ value: project.id, label: project.name })),
     // Keep a mapped project visible even if it is not listed for this account.

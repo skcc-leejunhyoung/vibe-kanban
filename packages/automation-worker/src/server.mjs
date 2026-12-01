@@ -2978,9 +2978,7 @@ async function getGithubReviewIssue(
   return issue?.project_id === projectId ? issue : null;
 }
 
-// Every id this PR's review issue has had — including one created in another
-// project and then moved — is adopted if it is now in `projectId`.
-async function findGithubReviewIssue(connector, event, projectId, source) {
+async function findGithubReviewIssue(connector, event, projectId) {
   const link = await findPullRequestLinkByUrl(connector, event.url, projectId);
   const key = githubIssueLinkKey({
     repository: event.repo,
@@ -2993,10 +2991,6 @@ async function findGithubReviewIssue(connector, event, projectId, source) {
       ([sourceKey]) => sourceKey.toLowerCase() === key
     )?.[1],
     githubReviewIssueId(projectId, event.url),
-    githubReviewIssueId(connector.config.projectId, event.url),
-    ...Object.values(source?.config.reviewPrTargets?.[key] || {}).map(
-      (entry) => entry.issueId
-    ),
   ]);
   for (const id of ids) {
     const issue = await getGithubReviewIssue(connector, id, projectId);
@@ -6486,8 +6480,19 @@ async function createVibePullRequestCommentNotification(connectorId, input) {
   }
   const config = connector.config || {};
   if (!config.projectId) throw new Error('Vibe projectId is required');
+  // A mapped repository's PR is linked in its mapped project.
+  const repository = /\/([^/]+\/[^/]+)\/pull\/\d+/.exec(
+    String(input.pullRequestUrl || '')
+  )?.[1];
+  const source =
+    repository &&
+    state.connectors.find(
+      (item) =>
+        item.type === 'github' &&
+        githubReviewProjectId(item.config, repository)
+    );
   return vibeApi(connector, 'POST', '/v1/notifications/pull-request-comment', {
-    project_id: config.projectId,
+    project_id: githubReviewProjectFor(source, connector, repository),
     pull_request_url: String(input.pullRequestUrl || ''),
     pull_request_number: Number(input.pullRequestNumber),
     pull_request_title: String(input.pullRequestTitle || ''),
@@ -6525,7 +6530,7 @@ async function createVibeIssue(connectorId, input, event, rule) {
       ? githubReviewProjectFor(source, connector, event.repo)
       : null;
   const reviewIssue = reviewProjectId
-    ? await findGithubReviewIssue(connector, event, reviewProjectId, source)
+    ? await findGithubReviewIssue(connector, event, reviewProjectId)
     : null;
 
   // A GitHub issue linked from Vibe (create/existing mode) never enters the

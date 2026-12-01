@@ -1090,7 +1090,7 @@
       "reviewRepositoriesHelp": "비워 두면 관련 PR 활동을 자동으로 찾고, 리뷰 요청 가져오기는 기본 저장소를 사용합니다. 첫 확인에서도 기존의 열린 리뷰 요청을 가져옵니다.",
       "reviewProjects": "저장소별 리뷰 이슈 프로젝트",
       "reviewProjectsHelp": "저장소에 고른 프로젝트, 없으면 owner/*에 고른 프로젝트, 둘 다 없으면 기본 대상 프로젝트를 씁니다.",
-      "reviewProjectDefault": "기본 대상 프로젝트",
+      "reviewProjectDefault": "지정 안 함",
       "reviewRepositoriesInvalid": "명시적인 owner/repo 이름을 한 줄에 하나씩 입력하세요.",
       "reviewPrs": "내 리뷰 요청 가져오기"
     }
