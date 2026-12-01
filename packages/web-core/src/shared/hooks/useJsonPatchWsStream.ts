@@ -5,6 +5,8 @@ import {
   applyUpsertPatch,
   applyUpsertPatchBatch,
 } from '@/shared/lib/jsonPatch';
+import { streamTiming } from '@/shared/lib/streamTiming';
+import { isWorkspaceDraftStream } from '@/shared/lib/sseStream';
 import { openLocalApiStream } from '@/shared/lib/localApiTransport';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import {
@@ -52,6 +54,10 @@ interface UseJsonPatchStreamOptions<T> {
    * stale-while-revalidate instead of blanking to `undefined`.
    */
   keepSnapshotForEndpoint?: boolean;
+  /** Executor discovery sends a protocol Close after its terminal message. */
+  serverClosesOnFinished?: boolean;
+  /** Show the initial connection failure while automatic retries continue. */
+  reportInitialFailure?: boolean;
   /** Route the stream to this host explicitly instead of inheriting page context. */
   targetHostId?: string | null;
   /** Reconcile a running snapshot when no authoritative state update arrives. */
@@ -147,6 +153,8 @@ export const useJsonPatchWsStream = <T extends object>(
   const targetHostId =
     options?.targetHostId !== undefined ? options.targetHostId : contextHostId;
   const streamKey = wsSnapshotKey(endpoint, targetHostId);
+  const serverClosesOnFinished = options?.serverClosesOnFinished ?? false;
+  const reportInitialFailure = options?.reportInitialFailure ?? false;
   const silenceTimeoutMs = options?.silenceTimeoutMs;
   const shouldReconcileAfterSilence = options?.shouldReconcileAfterSilence;
 
@@ -237,7 +245,8 @@ export const useJsonPatchWsStream = <T extends object>(
       dataEndpointRef.current = streamKey;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     let flushPending: ((publish?: boolean) => boolean) | undefined;
     if (healthEndpointRef.current !== streamKey) {
       healthEndpointRef.current = streamKey;
@@ -246,8 +255,12 @@ export const useJsonPatchWsStream = <T extends object>(
     const connectionGeneration =
       connectionHealthRef.current.startConnection(streamKey);
 
+    let isReady = false;
     const recordConnectionFailure = () => {
-      if (connectionHealthRef.current.recordFailure(connectionGeneration)) {
+      if (
+        connectionHealthRef.current.recordFailure(connectionGeneration) ||
+        (reportInitialFailure && !isReady)
+      ) {
         setError('Connection failed');
       }
       scheduleReconnect();
@@ -260,22 +273,34 @@ export const useJsonPatchWsStream = <T extends object>(
 
       void (async () => {
         try {
+          // StrictMode can retire the subscription in the same turn.
+          await Promise.resolve();
+          signal.throwIfAborted();
+          const started = performance.now();
+          const route = isWorkspaceDraftStream(endpoint)
+            ? 'workspace-draft'
+            : serverClosesOnFinished
+              ? 'executor-options'
+              : 'stream';
           const ws = await openLocalApiStream(
             endpoint,
             targetHostId !== undefined
               ? {
+                  signal,
                   hostScope: 'explicit',
                   hostId: targetHostId,
                   relayHostId: targetHostId,
                 }
-              : undefined
+              : { signal }
           );
 
-          if (cancelled) {
-            ws.close();
+          if (signal.aborted) {
+            ws.close(1000);
             return;
           }
 
+          streamTiming(route, 'created', started);
+          let receivedSnapshot = false;
           const resetSilenceWatchdog = (receivedHeartbeat: boolean) => {
             const current = dataRef.current;
             const hasRunningProcess =
@@ -333,7 +358,6 @@ export const useJsonPatchWsStream = <T extends object>(
           };
 
           let pendingMessages: Operation[][] = [];
-          let isReady = false;
           let messageSequence = 0;
           let pendingSequence = 0;
           let rafId: number | null = null;
@@ -397,6 +421,7 @@ export const useJsonPatchWsStream = <T extends object>(
           };
 
           ws.onopen = () => {
+            streamTiming(route, 'open', started);
             clearConnectWatchdog();
             // Back to a normal connection: subsequent reconnects (if any) use
             // the cold-connect watchdog again until the next resume.
@@ -429,6 +454,10 @@ export const useJsonPatchWsStream = <T extends object>(
 
               // Handle JsonPatch messages (same as SSE json_patch event)
               if ('JsonPatch' in msg) {
+                if (!receivedSnapshot) {
+                  receivedSnapshot = true;
+                  streamTiming(route, 'first-snapshot', started);
+                }
                 const patches: Operation[] = msg.JsonPatch;
                 const filtered = deduplicatePatches
                   ? deduplicatePatches(patches)
@@ -460,13 +489,15 @@ export const useJsonPatchWsStream = <T extends object>(
 
               // Handle finished messages ({finished: true})
               // Treat finished as terminal - do NOT reconnect
-              if ('finished' in msg) {
+              if ('finished' in msg && msg.finished) {
                 flushPending?.();
                 finishedRef.current = true;
                 clearConnectWatchdog();
                 clearSilenceWatchdog();
-                ws.close(1000, 'finished');
-                wsRef.current = null;
+                if (!serverClosesOnFinished) {
+                  ws.close(1000, 'finished');
+                  wsRef.current = null;
+                }
                 setIsConnected(false);
               }
             } catch (err) {
@@ -491,7 +522,7 @@ export const useJsonPatchWsStream = <T extends object>(
 
             // Do not reconnect if we received a finished message or clean close
             if (
-              cancelled ||
+              signal.aborted ||
               finishedRef.current ||
               (evt?.code === 1000 && evt?.wasClean)
             ) {
@@ -514,7 +545,7 @@ export const useJsonPatchWsStream = <T extends object>(
             : CONNECT_TIMEOUT_MS;
           connectWatchdogRef.current = window.setTimeout(() => {
             connectWatchdogRef.current = null;
-            if (cancelled || finishedRef.current) return;
+            if (signal.aborted || finishedRef.current) return;
             if (ws.readyState === WebSocket.OPEN) return;
 
             // Detach handlers so the zombie socket can't fire later, then drop
@@ -534,19 +565,19 @@ export const useJsonPatchWsStream = <T extends object>(
             setIsConnected(false);
             recordConnectionFailure();
           }, connectTimeoutMs);
-        } catch (error) {
-          if (cancelled) {
+        } catch {
+          if (signal.aborted) {
             return;
           }
 
-          console.error('Failed to open WebSocket stream:', error);
+          console.error('Failed to open WebSocket stream');
           recordConnectionFailure();
         }
       })();
     }
 
     return () => {
-      cancelled = true;
+      controller.abort();
       flushRef.current = null;
       // Materialize the old endpoint's final batch for its cache without
       // publishing into an unmounted or newly scoped consumer.
@@ -572,8 +603,7 @@ export const useJsonPatchWsStream = <T extends object>(
         ws.onerror = null;
         ws.onclose = null;
 
-        // Close regardless of state
-        ws.close();
+        ws.close(1000);
         wsRef.current = null;
       }
       if (retryTimerRef.current) {
@@ -583,6 +613,7 @@ export const useJsonPatchWsStream = <T extends object>(
       finishedRef.current = false;
       dataRef.current = undefined;
       setData(undefined);
+      setIsConnected(false);
       setIsInitialized(false);
     };
   }, [
@@ -594,6 +625,8 @@ export const useJsonPatchWsStream = <T extends object>(
     targetHostId,
     silenceTimeoutMs,
     shouldReconcileAfterSilence,
+    serverClosesOnFinished,
+    reportInitialFailure,
     retryNonce,
   ]);
 

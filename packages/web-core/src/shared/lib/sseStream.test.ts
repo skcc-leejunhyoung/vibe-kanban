@@ -190,6 +190,21 @@ describe('openSseAsWebSocket', () => {
     );
   });
 
+  it.each([{ chunks: [] }, { chunks: ['event: ready\ndata: true\n\n'] }])(
+    'reports EOF on a persistent workspace draft for $chunks',
+    async ({ chunks }) => {
+      const socket = openSseAsWebSocket(
+        '/api/scratch/DRAFT_WORKSPACE/example/stream/sse',
+        async () => new Response(bodyOf(chunks))
+      );
+      const closed = vi.fn();
+      socket.onclose = closed;
+      await vi.waitFor(() =>
+        expect(closed).toHaveBeenCalledWith({ wasClean: false })
+      );
+    }
+  );
+
   // Load-bearing for the backend's lagged-stream handling: the server drops
   // patches it cannot replay and aborts the body instead of ending it, relying
   // on the client to reconnect and pull a fresh snapshot. If a mid-stream abort

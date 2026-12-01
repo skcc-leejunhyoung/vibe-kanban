@@ -525,6 +525,12 @@
     }
   },
   "createMode": {
+    "initialization": {
+      "loading": "Chargement du brouillon et des profils d’exécution…",
+      "draft": "Impossible de charger le brouillon de l’espace de travail.",
+      "profiles": "Impossible de charger les profils d’exécution de cet hôte.",
+      "bootstrap": "Impossible d’ouvrir le formulaire de création de l’espace de travail."
+    },
     "headings": {
       "repoStep": "Sur quels dépôts voulez-vous travailler ?",
       "chatStep": "Sur quoi voulez-vous travailler ?"

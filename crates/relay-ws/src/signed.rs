@@ -10,7 +10,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use axum::extract::ws::{Message as AxumMessage, WebSocket};
+use axum::extract::ws::{CloseFrame, Message as AxumMessage, WebSocket};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use relay_control::signing::{RelaySigningService, RequestSignature};
 use relay_protocol::{RelayTransportMessage, RelayWsFrame, RelayWsMessageType};
@@ -76,6 +76,13 @@ pub async fn signed_axum_websocket(
     socket: WebSocket,
 ) -> anyhow::Result<SignedAxumSocket> {
     SignedWebSocket::new(signing, request_signature, socket).await
+}
+
+impl SignedAxumSocket {
+    /// End the transport itself, after all signed application messages were sent.
+    pub async fn send_close_frame(&mut self, frame: CloseFrame) -> anyhow::Result<()> {
+        Ok(self.ws.send(AxumMessage::Close(Some(frame))).await?)
+    }
 }
 
 impl<S, M, E> SignedWebSocket<S, M>

@@ -74,6 +74,7 @@ function useExecutorDiscovery(
         // resume, transport blip) instead of blanking to `undefined`, which
         // flips consumers to their loading state and flickers the UI.
         keepSnapshotForEndpoint: true,
+        serverClosesOnFinished: true,
         ...(hostId !== undefined ? { targetHostId: hostId } : {}),
       }
     );

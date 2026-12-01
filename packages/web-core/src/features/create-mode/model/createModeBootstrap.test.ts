@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { repoApi } from '@/shared/lib/api';
+import { ApiError, repoApi } from '@/shared/lib/api';
 import { resolveBootstrapRepos } from './createModeBootstrap';
 
-vi.mock('@/shared/lib/api', () => ({
+vi.mock('@/shared/lib/api', async (original) => ({
+  ...(await original<typeof import('@/shared/lib/api')>()),
   repoApi: { getById: vi.fn() },
 }));
 
@@ -23,5 +24,18 @@ describe('resolveBootstrapRepos', () => {
     );
 
     expect(repoApi.getById).toHaveBeenCalledWith('repo-1', 'host-1');
+  });
+  it('only drops a saved repo when the host confirms it is missing', async () => {
+    const repos = [{ repo_id: 'missing', target_branch: 'main' }];
+    vi.mocked(repoApi.getById).mockRejectedValueOnce(
+      new ApiError('Missing', 404)
+    );
+    await expect(resolveBootstrapRepos(repos)).resolves.toEqual([]);
+    vi.mocked(repoApi.getById).mockRejectedValueOnce(
+      new TypeError('Connection lost')
+    );
+    await expect(resolveBootstrapRepos(repos)).rejects.toThrow(
+      'Connection lost'
+    );
   });
 });

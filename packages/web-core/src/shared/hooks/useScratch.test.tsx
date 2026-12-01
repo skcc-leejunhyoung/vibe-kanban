@@ -100,6 +100,17 @@ afterEach(async () => {
 });
 
 describe('scratch owner', () => {
+  it('cannot initialize an empty workspace draft from Ready without a snapshot', async () => {
+    function Draft() {
+      scratches.set(
+        'workspace',
+        useScratch(ScratchType.DRAFT_WORKSPACE, 'draft')
+      );
+      return null;
+    }
+    await dom.render(<Draft />);
+    expect(scratches.get('workspace')?.error).toBe('Draft snapshot missing');
+  });
   it.each([
     ['root', 'preferences', null],
     ['pane-b', 'session-b', 'host-b'],

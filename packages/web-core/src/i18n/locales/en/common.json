@@ -656,6 +656,12 @@
     }
   },
   "createMode": {
+    "initialization": {
+      "loading": "Loading the draft and executor profiles…",
+      "draft": "Could not load the workspace draft.",
+      "profiles": "Could not load this host’s executor profiles.",
+      "bootstrap": "Could not open the workspace form."
+    },
     "headings": {
       "repoStep": "Which repositories would you like to work on?",
       "chatStep": "What would you like to work on?"

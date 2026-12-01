@@ -97,6 +97,46 @@ describe('account host connections', () => {
     ).resolves.toBeDefined();
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+  it('cancels one stream during shared approval without opening a late socket', async () => {
+    const { promise, resolve } =
+      Promise.withResolvers<ReturnType<typeof approval>>();
+    mocks.open.mockReturnValueOnce(promise);
+    const constructed = vi.fn();
+    vi.stubGlobal(
+      'WebSocket',
+      class extends EventTarget {
+        constructor() {
+          super();
+          constructed();
+        }
+        close() {}
+      }
+    );
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: {
+            signing_session_id: 'connection',
+            server_public_key_b64: Buffer.alloc(32, 7).toString('base64'),
+          },
+        })
+      )
+    );
+    const controller = new AbortController();
+    const retired = openAccountHostWebSocket(
+      'host',
+      '/api/a/ws',
+      controller.signal
+    );
+    const active = openAccountHostWebSocket('host', '/api/b/ws');
+    await vi.waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
+    controller.abort();
+    resolve(approval());
+    await expect(retired).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(active).resolves.toBeDefined();
+    expect(constructed).toHaveBeenCalledOnce();
+    expect(mocks.open).toHaveBeenCalledOnce();
+  });
   it('explains an unsupported browser without creating a connection', async () => {
     vi.stubGlobal('crypto', { subtle: undefined });
     await expect(resolveAccountHostConnection('host')).rejects.toMatchObject({

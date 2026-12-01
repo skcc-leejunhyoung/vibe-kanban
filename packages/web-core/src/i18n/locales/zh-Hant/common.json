@@ -525,6 +525,12 @@
     }
   },
   "createMode": {
+    "initialization": {
+      "loading": "正在載入草稿和執行器設定…",
+      "draft": "無法載入工作區草稿。",
+      "profiles": "無法載入此主機的執行器設定。",
+      "bootstrap": "無法開啟工作區建立表單。"
+    },
     "headings": {
       "repoStep": "你想在哪些儲存庫上工作？",
       "chatStep": "你想做什麼工作？"

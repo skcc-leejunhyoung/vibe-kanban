@@ -1,3 +1,4 @@
+import { streamTiming } from './streamTiming';
 import type {
   RelayHost,
   StartAccountSessionResponse,
@@ -137,6 +138,7 @@ export async function resolveAccountHostConnection(
       bytesToBase64(
         new Uint8Array(await crypto.subtle.exportKey('raw', keyPair!.publicKey))
       );
+    const approvalStarted = performance.now();
     let approval;
     try {
       approval = await hostAccountApi.open(hostId, {
@@ -161,6 +163,8 @@ export async function resolveAccountHostConnection(
     }
     if (epoch !== currentEpoch || (await currentIdentity()) !== owner)
       throw new Error('Account changed during connection approval');
+    streamTiming('account', 'approval', approvalStarted);
+    const sessionStarted = performance.now();
     const proof = await crypto.subtle.sign(
       'Ed25519',
       privateKey!,
@@ -195,6 +199,7 @@ export async function resolveAccountHostConnection(
     };
     if (epoch !== currentEpoch || (await currentIdentity()) !== owner)
       throw new Error('Account changed during host connection');
+    streamTiming('account', 'signing-session', sessionStarted);
     const context: RelayHostContext = {
       sessionId: approval.connection_id,
       pairedHost: {

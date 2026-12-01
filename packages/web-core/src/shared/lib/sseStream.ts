@@ -146,6 +146,14 @@ const CONNECTING = 0;
 const OPEN = 1;
 const CLOSED = 3;
 
+/** Only the workspace draft has opted into persistent account-relay SSE. */
+export function isWorkspaceDraftStream(path: string): boolean {
+  const pathname = path.split('?', 1)[0];
+  return /\/api\/(?:host\/[^/]+\/)?scratch\/DRAFT_WORKSPACE\/[^/]+\/stream\/(?:ws|sse)$/.test(
+    pathname
+  );
+}
+
 /**
  * Open an SSE stream and expose it through the WebSocket-shaped `SseSocketLike`
  * surface. Backed by fetch + ReadableStream (not EventSource) so the consumer
@@ -156,7 +164,8 @@ const CLOSED = 3;
  */
 export function openSseAsWebSocket(
   url: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal
 ): SseSocketLike {
   const controller = new AbortController();
   let closed = false;
@@ -211,7 +220,9 @@ export function openSseAsWebSocket(
     let response: Response;
     try {
       response = await fetchImpl(url, {
-        signal: controller.signal,
+        signal: signal
+          ? AbortSignal.any([controller.signal, signal])
+          : controller.signal,
         headers: { Accept: 'text/event-stream' },
         cache: 'no-store',
       });
@@ -226,6 +237,7 @@ export function openSseAsWebSocket(
     if (closed) return;
 
     if (!response.ok || !response.body) {
+      void response.body?.cancel().catch(() => {});
       socket.readyState = CLOSED;
       fireError();
       fireClose({ code: response.status, wasClean: false });
@@ -258,10 +270,13 @@ export function openSseAsWebSocket(
     }
 
     if (closed) return;
-    // Server ended the stream → mirror a clean WebSocket close so the consumer
-    // does not treat it as an error and reconnect.
+    // Finite streams may end at EOF. An active draft needs a fresh snapshot.
     socket.readyState = CLOSED;
-    fireClose({ code: 1000, wasClean: true });
+    fireClose(
+      isWorkspaceDraftStream(url)
+        ? { wasClean: false }
+        : { code: 1000, wasClean: true }
+    );
   })();
 
   return socket;

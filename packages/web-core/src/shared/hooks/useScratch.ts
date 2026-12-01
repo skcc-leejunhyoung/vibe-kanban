@@ -69,10 +69,16 @@ export const useScratch = (
 
   const initialData = useCallback((): ScratchState => ({ scratch: null }), []);
 
-  const { data, isConnected, isInitialized, error } =
-    useJsonPatchWsStream<ScratchState>(endpoint, serverEnabled, initialData, {
-      targetHostId: hostId,
-    });
+  const isWorkspaceDraft = scratchType === ScratchType.DRAFT_WORKSPACE;
+  const {
+    data,
+    isConnected,
+    isInitialized,
+    error: streamError,
+  } = useJsonPatchWsStream<ScratchState>(endpoint, serverEnabled, initialData, {
+    targetHostId: hostId,
+    reportInitialFailure: isWorkspaceDraft,
+  });
 
   // Treat deleted scratches as null
   const rawScratch = data?.scratch as (Scratch & { deleted?: boolean }) | null;
@@ -89,6 +95,12 @@ export const useScratch = (
     await scratchApi.delete(scratchType, id, hostId);
   }, [scratchType, id, hostId]);
 
+  // Only an explicit null in the server snapshot confirms a missing draft.
+  const error =
+    streamError ??
+    (isWorkspaceDraft && isInitialized && data?.scratch === undefined
+      ? 'Draft snapshot missing'
+      : null);
   const isLoading = !isInitialized && !error;
 
   const serverResult: UseScratchResult = {

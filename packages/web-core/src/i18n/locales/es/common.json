@@ -525,6 +525,12 @@
     }
   },
   "createMode": {
+    "initialization": {
+      "loading": "Cargando el borrador y los perfiles de ejecución…",
+      "draft": "No se pudo cargar el borrador del espacio de trabajo.",
+      "profiles": "No se pudieron cargar los perfiles de ejecución de este host.",
+      "bootstrap": "No se pudo abrir el formulario del espacio de trabajo."
+    },
     "headings": {
       "repoStep": "¿En qué repositorios te gustaría trabajar?",
       "chatStep": "¿En qué te gustaría trabajar?"

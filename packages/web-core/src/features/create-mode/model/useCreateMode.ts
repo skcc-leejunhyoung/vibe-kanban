@@ -28,6 +28,8 @@ export interface CreateModeContextValue {
   clearDraft: () => Promise<void>;
   /** Whether the initial value has been applied from scratch */
   hasInitialValue: boolean;
+  initializationError: 'draft' | 'profiles' | 'bootstrap' | null;
+  retryInitialization: () => void;
   /** Issue to link the workspace to when created */
   linkedIssue: LinkedIssue | null;
   /** Clear the linked issue */

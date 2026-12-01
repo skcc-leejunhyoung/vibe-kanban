@@ -23,6 +23,26 @@ async fn event_service(msg_store: Arc<MsgStore>) -> (EventService, sqlx::SqliteP
     (events, pool)
 }
 
+#[tokio::test]
+async fn missing_draft_has_an_empty_snapshot_but_a_failed_read_has_none() {
+    let (events, pool) = event_service(Arc::new(MsgStore::new())).await;
+    let id = Uuid::new_v4();
+    let draft = db::models::scratch::ScratchType::DraftWorkspace;
+    let mut stream = events.stream_scratch_raw(id, &draft).await.unwrap();
+    let Some(Ok(LogMsg::JsonPatch(snapshot))) = stream.next().await else {
+        panic!("expected a snapshot for the missing draft");
+    };
+    assert_eq!(
+        serde_json::to_value(snapshot).unwrap(),
+        serde_json::json!([
+            {"op":"replace","path":"/scratch","value":null}
+        ])
+    );
+    assert!(matches!(stream.next().await, Some(Ok(LogMsg::Ready))));
+    pool.close().await;
+    assert!(events.stream_scratch_raw(id, &draft).await.is_err());
+}
+
 fn workspace_patch(id: Uuid) -> json_patch::Patch {
     serde_json::from_value(serde_json::json!([{
         "op": "replace",

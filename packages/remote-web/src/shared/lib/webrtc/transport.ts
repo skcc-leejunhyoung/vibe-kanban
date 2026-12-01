@@ -187,19 +187,27 @@ export function openLocalApiStreamViaWebRtc(
   options: LocalApiWebSocketOptions = {},
 ): WebSocket {
   const pathAndQuery = toPathAndQuery(pathOrUrl);
+  options.signal?.throwIfAborted();
   const sseUrl = toSseUrl(pathAndQuery);
 
   if (!shouldRelayApiPath(pathAndQuery)) {
-    return openSseAsWebSocket(sseUrl) as unknown as WebSocket;
+    return openSseAsWebSocket(
+      sseUrl,
+      fetch,
+      options.signal,
+    ) as unknown as WebSocket;
   }
 
-  return openSseAsWebSocket(sseUrl, (url, init) =>
-    requestLocalApiViaRelay(String(url), {
-      ...init,
-      hostScope: options.hostScope,
-      hostId: options.hostId,
-      relayHostId: options.relayHostId,
-    }),
+  return openSseAsWebSocket(
+    sseUrl,
+    (url, init) =>
+      requestLocalApiViaRelay(String(url), {
+        ...init,
+        hostScope: options.hostScope,
+        hostId: options.hostId,
+        relayHostId: options.relayHostId,
+      }),
+    options.signal,
   ) as unknown as WebSocket;
 }
 

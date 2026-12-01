@@ -642,6 +642,12 @@
     }
   },
   "createMode": {
+    "initialization": {
+      "loading": "초안과 실행기 프로필을 불러오는 중…",
+      "draft": "작업공간 초안을 불러오지 못했습니다.",
+      "profiles": "선택한 호스트의 실행기 프로필을 불러오지 못했습니다.",
+      "bootstrap": "작업공간 생성 폼을 열지 못했습니다."
+    },
     "headings": {
       "repoStep": "어떤 리포지토리에서 작업하시겠어요?",
       "chatStep": "무엇을 작업하시겠어요?"

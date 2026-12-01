@@ -525,6 +525,12 @@
     }
   },
   "createMode": {
+    "initialization": {
+      "loading": "正在加载草稿和执行器配置…",
+      "draft": "无法加载工作区草稿。",
+      "profiles": "无法加载此主机的执行器配置。",
+      "bootstrap": "无法打开工作区创建表单。"
+    },
     "headings": {
       "repoStep": "你想在哪些仓库上工作？",
       "chatStep": "你想做什么工作？"

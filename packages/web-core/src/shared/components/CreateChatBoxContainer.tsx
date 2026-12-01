@@ -63,7 +63,13 @@ interface CreateChatBoxContainerProps {
 }
 
 export function CreateChatBoxContainer(props: CreateChatBoxContainerProps) {
-  const { linkedIssue } = useCreateMode();
+  const {
+    linkedIssue,
+    hasInitialValue,
+    initializationError,
+    retryInitialization,
+  } = useCreateMode();
+  const { t } = useTranslation('common');
   const project = useContext(ProjectContext);
   const linkedProjectId = linkedIssue?.remoteProjectId ?? null;
   // Resumed drafts can open outside the project board. Once wrapped, stay
@@ -76,6 +82,24 @@ export function CreateChatBoxContainer(props: CreateChatBoxContainerProps) {
       ? linkedProjectId
       : scopedProjectId;
   if (targetProjectId !== scopedProjectId) setScopedProjectId(targetProjectId);
+  if (!hasInitialValue) {
+    return initializationError ? (
+      <div role="alert" className="flex items-center gap-base p-base">
+        <span>{t(`createMode.initialization.${initializationError}`)}</span>
+        <button
+          type="button"
+          className="text-brand underline"
+          onClick={retryInitialization}
+        >
+          {t('buttons.retry')}
+        </button>
+      </div>
+    ) : (
+      <div role="status" className="p-base text-low">
+        {t('createMode.initialization.loading')}
+      </div>
+    );
+  }
   if (targetProjectId) {
     return (
       <ProjectProvider projectId={targetProjectId}>
@@ -115,7 +139,6 @@ function CreateChatBoxContent({
     message,
     setMessage,
     clearDraft,
-    hasInitialValue,
     hasResolvedInitialRepoDefaults,
     linkedIssue,
     clearLinkedIssue,
@@ -158,17 +181,12 @@ function CreateChatBoxContent({
   const [useGithubLinkedTarget, setUseGithubLinkedTarget] = useState(true);
 
   useEffect(() => {
-    if (!hasInitialValue || hasInitializedStep) return;
+    if (hasInitializedStep) return;
     if (!hasSelectedRepos && !hasResolvedInitialRepoDefaults) return;
 
     setIsSelectingRepos(!hasSelectedRepos);
     setHasInitializedStep(true);
-  }, [
-    hasInitialValue,
-    hasInitializedStep,
-    hasSelectedRepos,
-    hasResolvedInitialRepoDefaults,
-  ]);
+  }, [hasInitializedStep, hasSelectedRepos, hasResolvedInitialRepoDefaults]);
 
   const showRepoPickerStep = !hasSelectedRepos || isSelectingRepos;
   const showChatStep = hasSelectedRepos && !isSelectingRepos;
@@ -210,11 +228,6 @@ function CreateChatBoxContent({
     noKeyboard: true,
   });
 
-  const scratchConfig = useMemo(() => {
-    if (!hasInitialValue) return undefined; // still loading
-    return draftConfig ?? null;
-  }, [hasInitialValue, draftConfig]);
-
   const {
     executorConfig,
     effectiveExecutor,
@@ -226,7 +239,7 @@ function CreateChatBoxContent({
   } = useExecutorConfig({
     profiles,
     lastUsedConfig: preferredExecutorConfig,
-    scratchConfig,
+    scratchConfig: draftConfig,
     configExecutorProfile: config?.executor_profile,
     disabledExecutors: config?.disabled_executors,
     onPersist: (cfg) => setDraftConfig(cfg),
@@ -599,12 +612,6 @@ function CreateChatBoxContent({
             ? creationError.message
             : 'Failed to create workspace'
           : null;
-
-  // Wait for initial value to be applied before rendering
-  // This ensures the editor mounts with content ready, so autoFocus works correctly
-  if (!hasInitialValue) {
-    return null;
-  }
 
   return (
     <div

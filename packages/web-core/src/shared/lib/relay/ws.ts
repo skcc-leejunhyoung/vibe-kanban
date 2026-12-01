@@ -142,7 +142,11 @@ class RelaySignedWebSocket extends EventTarget {
     });
 
     this.rawSocket.addEventListener('close', (event) => {
-      this.emitClose(event.code, event.reason, event.wasClean);
+      // Verification is asynchronous. Deliver the last signed patch and Finished
+      // before notifying consumers that the underlying transport has closed.
+      void this.inboundQueue.then(() =>
+        this.emitClose(event.code, event.reason, event.wasClean)
+      );
     });
   }
 

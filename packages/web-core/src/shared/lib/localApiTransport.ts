@@ -1,5 +1,6 @@
 import { getCurrentHostId } from '@/shared/providers/HostIdProvider';
 import {
+  isWorkspaceDraftStream,
   openSseAsWebSocket,
   shouldUseSseStream,
   toSseUrl,
@@ -14,6 +15,7 @@ export interface LocalApiRequestOptions extends RequestInit {
 }
 
 export interface LocalApiWebSocketOptions {
+  signal?: AbortSignal;
   hostScope?: LocalApiHostScope;
   hostId?: string | null;
   relayHostId?: string | null;
@@ -127,26 +129,48 @@ const defaultTransport: LocalApiTransport = {
     }
     return fetch(pathOrUrl, requestInit);
   },
-  openWebSocket: async (pathOrUrl) => {
+  openWebSocket: async (pathOrUrl, { signal } = {}) => {
     if (pathOrUrl.startsWith('/api/host/')) {
       const account = await import('@/shared/lib/accountHostTransport');
       const target = await account.resolveLocalAccountTarget(pathOrUrl);
+      signal?.throwIfAborted();
       if (target)
-        return account.openAccountHostWebSocket(target.host, target.path);
+        return account.openAccountHostWebSocket(
+          target.host,
+          target.path,
+          signal
+        );
     }
     return new WebSocket(toAbsoluteWsUrl(pathOrUrl));
   },
-  openStream: async (pathOrUrl) => {
+  openStream: async (pathOrUrl, { signal } = {}) => {
     if (pathOrUrl.startsWith('/api/host/')) {
       const account = await import('@/shared/lib/accountHostTransport');
       const target = await account.resolveLocalAccountTarget(pathOrUrl);
+      signal?.throwIfAborted();
+      if (target && isWorkspaceDraftStream(target.path)) {
+        return openSseAsWebSocket(
+          toSseUrl(target.path),
+          (url, init) =>
+            account.requestAccountHost(target.host, String(url), init),
+          signal
+        ) as unknown as WebSocket;
+      }
       if (target)
-        return account.openAccountHostWebSocket(target.host, target.path);
+        return account.openAccountHostWebSocket(
+          target.host,
+          target.path,
+          signal
+        );
     }
     if (shouldUseSseStream()) {
       // The SSE adapter exposes the same WebSocket-shaped surface the stream
       // consumers drive, so it's safe to present it as a WebSocket.
-      return openSseAsWebSocket(toSseUrl(pathOrUrl)) as unknown as WebSocket;
+      return openSseAsWebSocket(
+        toSseUrl(pathOrUrl),
+        fetch,
+        signal
+      ) as unknown as WebSocket;
     }
     return new WebSocket(toAbsoluteWsUrl(pathOrUrl));
   },
@@ -184,6 +208,7 @@ export async function openLocalApiStream(
   pathOrUrl: string,
   options: LocalApiWebSocketOptions = {}
 ): Promise<WebSocket> {
+  options.signal?.throwIfAborted();
   const scoped = resolveScopedPath(pathOrUrl, options);
   if (transport.openStream) {
     return transport.openStream(scoped, options);

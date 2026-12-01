@@ -172,6 +172,65 @@ const process = (id: string, sessionId = 'session-a') =>
   }) as ExecutionProcess;
 
 describe('stream subscription identity', () => {
+  it('flushes discovery on Finished and waits for the server close without retrying', async () => {
+    const hook = await renderHook(() =>
+      useJsonPatchWsStream('/options', true, initialData, {
+        serverClosesOnFinished: true,
+      })
+    );
+    const ws = FakeWebSocket.instances[0];
+    await act(() => {
+      ws.open();
+      ws.message({ Ready: true });
+      ws.message({
+        JsonPatch: [{ op: 'add', path: '/entries/-', value: 'last option' }],
+      });
+      ws.message({ finished: true });
+    });
+    expect(hook.result.data?.entries).toEqual(['last option']);
+    expect(ws.close).not.toHaveBeenCalled();
+    await act(() => ws.disconnect(1000, true));
+    await act(() => vi.advanceTimersByTime(30_000));
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  it('aborts retired opens but retries a current connection that times out', async () => {
+    const gate = Promise.withResolvers<void>();
+    const signals: AbortSignal[] = [];
+    setLocalApiTransport({
+      request: vi.fn(),
+      openWebSocket: async (url, options) => {
+        const signal = options!.signal!;
+        signals.push(signal);
+        await gate.promise;
+        signal.throwIfAborted();
+        return new FakeWebSocket(url) as unknown as WebSocket;
+      },
+    });
+    let enabled = true;
+    const hook = await renderHook(() =>
+      useJsonPatchWsStream('/draft', enabled, initialData, {
+        reportInitialFailure: true,
+      })
+    );
+    enabled = false;
+    await hook.rerender();
+    enabled = true;
+    host.id = 'replacement';
+    await hook.rerender();
+    await act(() => gate.resolve());
+    expect(signals.map((s) => s.aborted)).toEqual([true, false]);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    await act(() => vi.advanceTimersByTime(10_000));
+    expect(hook.result.error).toBe('Connection failed');
+    expect(FakeWebSocket.instances[0].close).toHaveBeenCalledOnce();
+    await act(() => vi.advanceTimersByTime(2000));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    await act(() => FakeWebSocket.instances[1].open());
+    await act(() => vi.advanceTimersByTime(20_000));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
   it('keeps a socket for the same initializer reference', async () => {
     const hook = await renderHook(() =>
       useJsonPatchWsStream('/stream', true, initialData)

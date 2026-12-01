@@ -3,7 +3,11 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use db::models::{execution_process::ExecutionProcess, scratch::Scratch, workspace::Workspace};
+use db::models::{
+    execution_process::ExecutionProcess,
+    scratch::{Scratch, ScratchType},
+    workspace::Workspace,
+};
 use futures::StreamExt;
 use serde_json::json;
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
@@ -192,7 +196,7 @@ impl EventService {
     pub async fn stream_scratch_raw(
         &self,
         scratch_id: Uuid,
-        scratch_type: &db::models::scratch::ScratchType,
+        scratch_type: &ScratchType,
     ) -> Result<
         futures::stream::BoxStream<'static, Result<LogMsg, std::io::Error>>,
         super::types::EventError,
@@ -201,10 +205,12 @@ impl EventService {
         // published while the database query is in flight is absent from both
         // the snapshot and the live stream, and is lost until reconnect.
         let receiver = self.msg_store.get_receiver();
-        // Treat errors (e.g., corrupted/malformed data) the same as "scratch not found"
-        // This prevents the websocket from closing and retrying indefinitely
+        // A failed draft read must never seed a new form that overwrites the saved draft.
         let scratch = match Scratch::find_by_id(&self.db.pool, scratch_id, scratch_type).await {
             Ok(scratch) => scratch,
+            Err(e) if *scratch_type == ScratchType::DraftWorkspace => {
+                return Err(anyhow::Error::from(e).into());
+            }
             Err(e) => {
                 tracing::warn!(
                     scratch_id = %scratch_id,

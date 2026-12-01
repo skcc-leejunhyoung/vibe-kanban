@@ -7,7 +7,7 @@ use std::{
 use axum::{
     extract::{
         FromRef, FromRequestParts,
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code},
     },
     http::request::Parts,
     response::IntoResponse,
@@ -163,6 +163,26 @@ impl MaybeSignedWebSocket {
         }
     }
 
+    pub async fn finish_normally(&mut self) -> anyhow::Result<()> {
+        let frame = CloseFrame {
+            code: close_code::NORMAL,
+            reason: "finished".into(),
+        };
+        match &mut self.inner {
+            WebSocketInner::Plain(ws) => ws.send(Message::Close(Some(frame))).await?,
+            WebSocketInner::Signed(ws) => ws.send_close_frame(frame).await?,
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while let Ok(Some(message)) = self.recv().await {
+                if matches!(message, Message::Close(_)) {
+                    break;
+                }
+            }
+        })
+        .await;
+        Ok(())
+    }
+
     pub async fn close(&mut self) -> anyhow::Result<()> {
         match &mut self.inner {
             WebSocketInner::Plain(ws) => SinkExt::close(ws).await.map_err(anyhow::Error::from),
@@ -217,6 +237,77 @@ impl Sink<Message> for MaybeSignedWebSocket {
         match &mut this.inner {
             WebSocketInner::Plain(ws) => Pin::new(ws).poll_close(cx).map_err(anyhow::Error::from),
             WebSocketInner::Signed(ws) => Pin::new(ws).poll_close(cx),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{Router, routing::get};
+    use ed25519_dalek::SigningKey;
+    use tokio_tungstenite::{connect_async, tungstenite::Message as WireMessage};
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn normal_close_follows_application_data_on_plain_and_signed_transports() {
+        for signed in [false, true] {
+            let key = SigningKey::generate(&mut rand::thread_rng());
+            let signing = RelaySigningService::new(key.clone());
+            let request = RequestSignature {
+                signing_session_id: signing.create_session(key.verifying_key()).await,
+                nonce: Uuid::new_v4(),
+                timestamp: 0,
+                signature_b64: String::new(),
+            };
+            let app = Router::new().route(
+                "/",
+                get(move |upgrade: WebSocketUpgrade| async move {
+                    upgrade.on_upgrade(move |raw| async move {
+                        let inner = if signed {
+                            WebSocketInner::Signed(Box::new(
+                                signed_axum_websocket(&signing, &request, raw)
+                                    .await
+                                    .unwrap(),
+                            ))
+                        } else {
+                            WebSocketInner::Plain(Box::new(raw))
+                        };
+                        let mut socket = MaybeSignedWebSocket { inner };
+                        socket
+                            .send(utils::log_msg::LogMsg::Finished.to_ws_message_unchecked())
+                            .await
+                            .unwrap();
+                        socket.finish_normally().await.unwrap();
+                    })
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (mut peer, _) = connect_async(format!("ws://{addr}/")).await.unwrap();
+            let data = peer.next().await.unwrap().unwrap();
+            if signed {
+                let envelope: serde_json::Value =
+                    serde_json::from_slice(&data.into_data()).unwrap();
+                assert_eq!(envelope["msg_type"], "text");
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                assert_eq!(
+                    STANDARD
+                        .decode(envelope["payload_b64"].as_str().unwrap())
+                        .unwrap(),
+                    br#"{"finished":true}"#
+                );
+            } else {
+                assert_eq!(data.into_text().unwrap(), r#"{"finished":true}"#);
+            }
+            let WireMessage::Close(Some(frame)) = peer.next().await.unwrap().unwrap() else {
+                panic!("expected a protocol close frame");
+            };
+            assert_eq!(u16::from(frame.code), 1000);
+            peer.flush().await.unwrap();
+            server.abort();
         }
     }
 }

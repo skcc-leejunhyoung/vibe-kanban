@@ -101,6 +101,34 @@ describe('account transport', () => {
     expect(invalidate).toHaveBeenCalledOnce();
     expect(mocks.send).toHaveBeenCalledOnce();
   });
+  it('reads an account workspace draft by signed SSE even on a plain HTTP page', async () => {
+    const { openLocalApiStream } = await import('./localApiTransport');
+    vi.stubGlobal('location', { protocol: 'http:' });
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ data: { host_id: 'self' } }))
+        )
+    );
+    mocks.send.mockResolvedValue(new Response('event: ready\ndata: true\n\n'));
+    const socket = await openLocalApiStream(
+      '/api/scratch/DRAFT_WORKSPACE/example/stream/ws',
+      {
+        hostScope: 'explicit',
+        hostId: 'other',
+      }
+    );
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+    expect(mocks.resolve).toHaveBeenCalledWith('other');
+    expect(mocks.send.mock.calls[0][1]).toMatchObject({
+      method: 'GET',
+      normalizedPath: '/api/scratch/DRAFT_WORKSPACE/example/stream/sse',
+      requestInit: { headers: { Accept: 'text/event-stream' } },
+    });
+    socket.close();
+  });
   it('keeps the local self alias independent of central availability and uses direct account transport for another host', async () => {
     vi.stubGlobal(
       'fetch',

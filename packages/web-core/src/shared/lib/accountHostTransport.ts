@@ -53,6 +53,7 @@ export async function requestAccountHost(
   path: string,
   init: RequestInit = {}
 ): Promise<Response> {
+  init.signal?.throwIfAborted();
   let context = await resolveAccountHostConnection(hostId);
   const method = (init.method ?? 'GET').toUpperCase();
   const abort = new AbortController();
@@ -95,6 +96,7 @@ export async function requestAccountHost(
     });
     // A mutation with an unknown result must never be sent a second time.
     if (response.status === 401 && (method === 'GET' || method === 'HEAD')) {
+      requestInit.signal.throwIfAborted();
       context = await resolveAccountHostConnection(hostId, true);
       response = await sendRelayHostRequest(context, {
         ...body,
@@ -141,11 +143,14 @@ export async function requestAccountHost(
 
 export async function openAccountHostWebSocket(
   hostId: string,
-  path: string
+  path: string,
+  signal?: AbortSignal
 ): Promise<WebSocket> {
   // WebSocket handshakes cannot expose a 401 for the read-retry path. Restore
   // the host's in-memory signing session before opening a replacement stream.
+  signal?.throwIfAborted();
   const context = await resolveAccountHostConnection(hostId, true);
+  signal?.throwIfAborted();
   let socket: WebSocket | undefined;
   let cancelled = false;
   const remove = watchAccountConnectionCleanup(() => {
@@ -168,6 +173,7 @@ export async function openAccountHostWebSocket(
       context.pairedHost,
       signature
     );
+    signal?.throwIfAborted();
     if (cancelled) throw new DOMException('Account changed', 'AbortError');
     socket = createRelaySignedWebSocket(new WebSocket(url), signing);
     socket.addEventListener('close', remove, { once: true });

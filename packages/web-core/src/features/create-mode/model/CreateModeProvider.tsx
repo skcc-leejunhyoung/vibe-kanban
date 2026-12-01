@@ -1,8 +1,8 @@
-import { useMemo, type ReactNode } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import type { CreateModeInitialState } from '@/shared/types/createMode';
 import { useCreateModeState } from '@/features/create-mode/model/useCreateModeState';
-import { useWorkspaces } from '@/shared/hooks/useWorkspaces';
-import { useUserContext } from '@/shared/hooks/useUserContext';
+import { useHostId } from '@/shared/providers/HostIdProvider';
+import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import {
   CreateModeContext,
   type CreateModeContextValue,
@@ -14,42 +14,32 @@ interface CreateModeProviderProps {
   draftId?: string | null;
 }
 
-export function CreateModeProvider({
+export function CreateModeProvider(props: CreateModeProviderProps) {
+  const hostId = useHostId();
+  const { profiles, configError, reloadSystem } = useUserSystem();
+  const [attempt, setAttempt] = useState(0);
+  const retryInitialization = useCallback(() => {
+    if (!profiles || configError) void reloadSystem();
+    setAttempt((n) => n + 1);
+  }, [configError, profiles, reloadSystem]);
+
+  // Each attempt owns its reads, bootstrap and debounced writes.
+  return (
+    <CreateModeAttempt
+      key={JSON.stringify([hostId, props.draftId, attempt])}
+      {...props}
+      retryInitialization={retryInitialization}
+    />
+  );
+}
+
+function CreateModeAttempt({
   children,
   initialState,
   draftId,
-}: CreateModeProviderProps) {
-  // Fetch most recent workspace to seed project selection only
-  const {
-    workspaces: activeWorkspaces,
-    archivedWorkspaces,
-    isLoading,
-    isArchivedLoading,
-  } = useWorkspaces();
-  // Defaults latch once resolved, and the issue's latest workspace is often
-  // archived, so wait for the archive too.
-  const localWorkspacesLoading = isLoading || isArchivedLoading;
-  const { workspaces: remoteWorkspaces, isLoading: remoteWorkspacesLoading } =
-    useUserContext();
-  const mostRecentWorkspace = activeWorkspaces[0] ?? archivedWorkspaces[0];
-  const localWorkspaceIds = useMemo(
-    () =>
-      new Set([
-        ...activeWorkspaces.map((workspace) => workspace.id),
-        ...archivedWorkspaces.map((workspace) => workspace.id),
-      ]),
-    [activeWorkspaces, archivedWorkspaces]
-  );
-
-  const state = useCreateModeState({
-    initialState,
-    draftId,
-    lastWorkspaceId: mostRecentWorkspace?.id ?? null,
-    remoteWorkspaces,
-    localWorkspaceIds,
-    localWorkspacesLoading,
-    remoteWorkspacesLoading,
-  });
+  retryInitialization,
+}: CreateModeProviderProps & { retryInitialization: () => void }) {
+  const state = useCreateModeState({ initialState, draftId });
 
   const value = useMemo<CreateModeContextValue>(
     () => ({
@@ -66,6 +56,8 @@ export function CreateModeProvider({
       setMessage: state.setMessage,
       clearDraft: state.clearDraft,
       hasInitialValue: state.hasInitialValue,
+      initializationError: state.initializationError,
+      retryInitialization,
       linkedIssue: state.linkedIssue,
       clearLinkedIssue: state.clearLinkedIssue,
       executorConfig: state.executorConfig,
@@ -89,6 +81,8 @@ export function CreateModeProvider({
       state.setMessage,
       state.clearDraft,
       state.hasInitialValue,
+      state.initializationError,
+      retryInitialization,
       state.linkedIssue,
       state.clearLinkedIssue,
       state.executorConfig,

@@ -37,6 +37,7 @@ export async function sendRelayHostRequest(
     context.sessionId
   );
 
+  params.requestInit.signal?.throwIfAborted();
   return fetch(`${baseUrl}${params.normalizedPath}`, {
     ...params.requestInit,
     body: params.body,

@@ -1046,12 +1046,12 @@ async fn handle_executor_discovered_options_ws(
     {
         Ok(Some(mut stream)) => {
             if let Some(patch) = stream.next().await {
-                let _ = socket
+                socket
                     .send(LogMsg::JsonPatch(patch).to_ws_message_unchecked())
-                    .await;
+                    .await?;
             }
 
-            let _ = socket.send(LogMsg::Ready.to_ws_message_unchecked()).await;
+            socket.send(LogMsg::Ready.to_ws_message_unchecked()).await?;
 
             loop {
                 tokio::select! {
@@ -1059,37 +1059,30 @@ async fn handle_executor_discovered_options_ws(
                         let Some(patch) = patch else {
                             break;
                         };
-                        if socket
-                            .send(LogMsg::JsonPatch(patch).to_ws_message_unchecked())
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
+                        socket.send(LogMsg::JsonPatch(patch).to_ws_message_unchecked()).await?;
                     }
                     inbound = socket.recv() => {
                         match inbound {
-                            Ok(Some(Message::Close(_))) => break,
+                            Ok(Some(Message::Close(_))) | Ok(None) => return socket.close().await,
                             Ok(Some(_)) => {}
-                            Ok(None) => break,
-                            Err(_) => break,
+                            Err(error) => return Err(error),
                         }
                     }
                 }
             }
         }
         Ok(None) => {
-            let _ = socket.send(LogMsg::Ready.to_ws_message_unchecked()).await;
+            socket.send(LogMsg::Ready.to_ws_message_unchecked()).await?;
         }
         Err(e) => {
             tracing::warn!("Failed to start discovered options stream: {}", e);
         }
     }
 
-    let _ = socket
+    socket
         .send(LogMsg::Finished.to_ws_message_unchecked())
-        .await;
-    Ok(())
+        .await?;
+    socket.finish_normally().await
 }
 
 #[cfg(test)]

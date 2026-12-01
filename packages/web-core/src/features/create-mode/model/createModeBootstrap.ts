@@ -4,7 +4,7 @@ import type {
   ExecutorConfig,
   Repo,
 } from 'shared/types';
-import { repoApi } from '@/shared/lib/api';
+import { ApiError, repoApi } from '@/shared/lib/api';
 import type {
   CreateModeInitialState,
   LinkedIssue,
@@ -64,8 +64,10 @@ export async function resolveBootstrapRepos(
       missingRepoIds.map(async (repoId) => {
         try {
           return await repoApi.getById(repoId, hostId);
-        } catch {
-          return null;
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 404) return null;
+          // A transient host failure must not remove saved repos on autosave.
+          throw error;
         }
       })
     );

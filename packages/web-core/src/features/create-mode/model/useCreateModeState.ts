@@ -17,6 +17,9 @@ import {
   PROJECT_ISSUES_SHAPE,
   type Workspace as RemoteWorkspace,
 } from 'shared/remote-types';
+import { useWorkspaces } from '@/shared/hooks/useWorkspaces';
+import { useUserContext } from '@/shared/hooks/useUserContext';
+import type { CreateModeContextValue } from './useCreateMode';
 import { useScratch } from '@/shared/hooks/useScratch';
 import { useDebouncedCallback } from '@/shared/hooks/useDebouncedCallback';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
@@ -252,11 +255,6 @@ function getLatestWorkspaceIdForRemoteProject({
 interface UseCreateModeStateParams {
   initialState?: CreateModeInitialState | null;
   draftId?: string | null;
-  lastWorkspaceId: string | null;
-  remoteWorkspaces: RemoteWorkspace[];
-  localWorkspaceIds: Set<string>;
-  localWorkspacesLoading: boolean;
-  remoteWorkspacesLoading: boolean;
 }
 
 interface UseCreateModeStateResult {
@@ -266,7 +264,7 @@ interface UseCreateModeStateResult {
   hasResolvedInitialRepoDefaults: boolean;
   preferredExecutorConfig: ExecutorConfig | null;
   message: string;
-  isLoading: boolean;
+  initializationError: CreateModeContextValue['initializationError'];
   hasInitialValue: boolean;
   linkedIssue: LinkedIssue | null;
   executorConfig: ExecutorConfig | null;
@@ -291,13 +289,14 @@ interface UseCreateModeStateResult {
 export function useCreateModeState({
   initialState,
   draftId,
-  lastWorkspaceId,
-  remoteWorkspaces,
-  localWorkspaceIds,
-  localWorkspacesLoading,
-  remoteWorkspacesLoading,
 }: UseCreateModeStateParams): UseCreateModeStateResult {
-  const { profiles, config, loading: systemLoading } = useUserSystem();
+  const {
+    profiles,
+    config,
+    configError,
+    configRefreshing,
+    loading: systemLoading,
+  } = useUserSystem();
   const hostId = useHostId();
   const runtime = useAppRuntime();
   const scratchId = draftId ?? defaultWorkspaceDraftId(runtime, hostId);
@@ -307,6 +306,7 @@ export function useCreateModeState({
     updateScratch,
     deleteScratch,
     isLoading: scratchLoading,
+    error: scratchError,
   } = useScratch(ScratchType.DRAFT_WORKSPACE, scratchId);
 
   const [state, dispatch] = useReducer(draftReducer, draftInitialState);
@@ -334,7 +334,7 @@ export function useCreateModeState({
   // ============================================================================
   useEffect(() => {
     if (hasInitialized.current) return;
-    if (scratchLoading) return;
+    if (scratchLoading || scratchError || configError) return;
     if (systemLoading) return;
     if (!profiles) return;
 
@@ -369,6 +369,8 @@ export function useCreateModeState({
       });
   }, [
     scratchLoading,
+    scratchError,
+    configError,
     systemLoading,
     profiles,
     config?.executor_profile,
@@ -386,6 +388,29 @@ export function useCreateModeState({
   const [projectDefaultsStatus, setProjectDefaultsStatus] = useState<
     'pending' | 'applied' | 'empty' | 'n/a'
   >('pending');
+  // Fetch most recent workspace to seed project selection only
+  const {
+    workspaces: activeWorkspaces,
+    archivedWorkspaces,
+    isLoading,
+    isArchivedLoading,
+  } = useWorkspaces(state.phase === 'ready');
+  // Defaults latch once resolved, and the issue's latest workspace is often
+  // archived, so wait for the archive too.
+  const localWorkspacesLoading = isLoading || isArchivedLoading;
+  const { workspaces: remoteWorkspaces, isLoading: remoteWorkspacesLoading } =
+    useUserContext();
+  const mostRecentWorkspace = activeWorkspaces[0] ?? archivedWorkspaces[0];
+  const localWorkspaceIds = useMemo(
+    () =>
+      new Set([
+        ...activeWorkspaces.map((workspace) => workspace.id),
+        ...archivedWorkspaces.map((workspace) => workspace.id),
+      ]),
+    [activeWorkspaces, archivedWorkspaces]
+  );
+
+  const lastWorkspaceId = mostRecentWorkspace?.id ?? null;
   const sourceWorkspaceId = useMemo(() => {
     if (state.linkedIssue) {
       const linkedIssueWorkspaceId = getLatestWorkspaceIdForRemoteProject({
@@ -740,7 +765,16 @@ export function useCreateModeState({
     hasResolvedInitialRepoDefaults,
     preferredExecutorConfig,
     message: state.message,
-    isLoading: scratchLoading,
+    initializationError:
+      state.phase === 'ready'
+        ? null
+        : scratchError
+          ? 'draft'
+          : !systemLoading && !configRefreshing && (configError || !profiles)
+            ? 'profiles'
+            : state.phase === 'error'
+              ? 'bootstrap'
+              : null,
     hasInitialValue: state.phase === 'ready',
     linkedIssue: state.linkedIssue,
     executorConfig: state.executorConfig,
