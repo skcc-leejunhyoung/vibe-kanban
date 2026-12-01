@@ -256,6 +256,16 @@ export function validateReconciliationScope(scope, repositories) {
           !/^[\w.-]+\/[\w.-]+#[1-9]\d*$/.test(key) || typeof value !== 'string' || !digest.test(value)))
       throw new Error('invalid registry index');
   }
+  const discovery = scope.discoveryRepositories === undefined
+    ? repositories
+    : scope.discoveryRepositories;
+  if (
+    !Array.isArray(discovery) ||
+    !discovery.length ||
+    new Set(discovery).size !== discovery.length ||
+    discovery.some((repository) => !repositories.includes(repository))
+  )
+    throw new Error('discovery repositories must be a nonempty subset of the configured allowlist');
   const readable = readableRepositories(scope, repositories);
   const trackedKeys = new Set();
   for (const pr of scope.tracked) {
@@ -281,6 +291,7 @@ export function validateReconciliationScope(scope, repositories) {
     (typeof scope.boardNoteId !== 'string' || !uuid.test(scope.boardNoteId))
   )
     throw new Error('invalid review board note');
+  return discovery;
 }
 
 // A review identity participates even if its head did not change. Never infer approval.
@@ -338,14 +349,14 @@ export async function collectReconciliation({
   terminalReviews = {},
   signal,
 }) {
-  validateReconciliationScope(scope, repositories);
+  const discovery = validateReconciliationScope(scope, repositories);
   const readable = readableRepositories(scope, repositories);
   const prs = new Map(
     scope.tracked.map((pr) => [`${pr.repository}#${pr.number}`, pr])
   );
   // GitHub's "Awaiting review from you" (`review-requested:`) set.
   const awaiting = new Set();
-  for (const repository of repositories) {
+  for (const repository of discovery) {
     signal?.throwIfAborted();
     for (const pr of await discover(repository)) {
       if (
@@ -677,7 +688,7 @@ export async function collectReconciliation({
           reviewTagId,
         }))
       ),
-      repositories: [...new Set(repositories)].sort(),
+      repositories: [...discovery].sort(),
       hosts: hosts.map(({ machineId }) => machineId),
     },
     registryHash: scope.registryHash,

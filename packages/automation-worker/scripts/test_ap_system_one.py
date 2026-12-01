@@ -902,6 +902,7 @@ console.log(JSON.stringify(flags));
 
     def test_read_only_and_renamed_repositories_reach_checkpoint(self):
         gate, calls, values = self.fixture()
+        self.config['discoveryRepositories'] = ['Synthetic/Widgets']
         values['schedule']['pending_admissions'].append({'pr': 7, 'repo': 'synthetic/old-name'})
         values['schedule']['pending_admissions'].append({'pr': 9, 'repo': 'synthetic/other'})
         evidence = values[values['schedule']['a']['evidence']]
@@ -915,6 +916,7 @@ console.log(JSON.stringify(flags));
         self.assertEqual(handled['status'], 'handled')
         request = next(body for name, body in calls if name == 'request')
         self.assertEqual(request['readRepositories'], ['synthetic/old-name', 'synthetic/other'])
+        self.assertEqual(request['discoveryRepositories'], ['synthetic/widgets'])
         # A finding under a name no alias maps cannot be verified.
         evidence['board_findings'] = [{'pr_url': 'https://github.com/synthetic/unknown/pull/7'}]
         self.assertEqual(gate(['periodic due'])[1]['system_one_fallback'], 'unverified_board')

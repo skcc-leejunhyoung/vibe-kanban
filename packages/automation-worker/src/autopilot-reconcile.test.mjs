@@ -611,8 +611,10 @@ test('read-only repositories admit tracked and renamed PRs without widening disc
       validateReconciliationScope({ ...scope, readRepositories }, ['synthetic/widgets'])
     );
   const h = fixture();
+  h.repositories = ['synthetic/widgets', 'synthetic/sibling'];
   h.scope = {
     ...extra,
+    discoveryRepositories: ['synthetic/widgets'],
     tracked: [
       ...scope.tracked,
       { repository: 'synthetic/old-name', number: 7 },
@@ -626,6 +628,11 @@ test('read-only repositories admit tracked and renamed PRs without widening disc
   assert.deepEqual(snapshot.facts.coverage.repositories, ['synthetic/widgets']);
   assert.ok(h.reads.includes('/repos/synthetic/other/pulls/9'));
   assert.ok(h.reads.includes('/repos/synthetic/old-name/pulls/7'));
+  for (const discoveryRepositories of [[], ['synthetic/other'], ['synthetic/widgets', 'synthetic/widgets']])
+    assert.throws(() =>
+      validateReconciliationScope({ ...h.scope, discoveryRepositories }, h.repositories),
+      /discovery repositories/
+    );
 });
 
 test('overdue resumes keep the agent route even after acknowledgement of unchanged facts', async () => {

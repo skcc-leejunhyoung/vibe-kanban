@@ -110,6 +110,8 @@ def registry(ap, config, *, schedule=None):
     # Declared repositories, plus those whose PRs the agent's own checkpoint
     # recorded, up to the worker's limit (beyond it the scope stays unproven).
     discovery = {repo.lower() for repo in config.get('discoveryRepositories') or [config.get('defaultRepository')] if repo}
+    if discovery:
+        scope['discoveryRepositories'] = sorted(discovery)
     declared = {repo.lower() for repo in config.get('readRepositories') or []}
     readable = declared | (checked - discovery)
     if len(readable) > READ_REPOSITORY_LIMIT:
