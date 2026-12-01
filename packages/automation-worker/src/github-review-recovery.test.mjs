@@ -2086,7 +2086,7 @@ test("reviewProjectMap rejects anything but owner/repo or owner/* to a project i
     { "org": mappedProject },
     { "org/*/x": mappedProject },
     { "org/..": mappedProject },
-    { "org/repo": "C2" },
+    { "org/repo": "not-a-uuid" },
     { "*/repo": mappedProject },
   ])
     assert.throws(() => githubReviewProjectMap({ reviewProjectMap }), /reviewProjectMap/);
