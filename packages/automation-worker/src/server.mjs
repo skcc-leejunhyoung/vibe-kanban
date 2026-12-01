@@ -2924,7 +2924,7 @@ function githubReviewProjectKept(source, target, projectId) {
   );
 }
 
-// Projects of this PR's tracked review issues at `target`, newest choice last.
+// Projects of this PR's tracked review issues at `target`.
 function githubTrackedReviewProjects(source, target, repository, number) {
   const key = githubIssueLinkKey({ repository, number });
   return Object.values(source?.config.reviewPrTargets?.[key] || {})
@@ -6504,8 +6504,9 @@ async function createVibePullRequestCommentNotification(connectorId, input) {
   }
   const config = connector.config || {};
   if (!config.projectId) throw new Error('Vibe projectId is required');
-  // The PR is linked where its review issue is: a tracked issue's project,
-  // else the repository's mapped project.
+  // The server resolves the PR within this project: prefer a tracked review
+  // issue's project, else the mapped project if the PR is linked there, else
+  // any project it is linked in, else the mapped project.
   const [, repository, number] =
     /\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(String(input.pullRequestUrl || '')) ||
     [];
@@ -6518,10 +6519,26 @@ async function createVibePullRequestCommentNotification(connectorId, input) {
   const source = sources.find((item) =>
     githubReviewProjectId(item.config, repository)
   );
+  const mapped = repository
+    ? githubReviewProjectFor(source, connector, repository)
+    : config.projectId;
+  let projectId = tracked[0];
+  if (!projectId) {
+    const links = repository
+      ? (
+          await vibeApi(
+            connector,
+            'GET',
+            `/v1/pull_request_issues?url=${encodeURIComponent(input.pullRequestUrl)}`
+          )
+        )?.pull_request_issues || []
+      : [];
+    projectId = links.some((link) => link.project_id === mapped)
+      ? mapped
+      : links[0]?.project_id || mapped;
+  }
   return vibeApi(connector, 'POST', '/v1/notifications/pull-request-comment', {
-    project_id: repository
-      ? tracked.at(-1) || githubReviewProjectFor(source, connector, repository)
-      : config.projectId,
+    project_id: projectId,
     pull_request_url: String(input.pullRequestUrl || ''),
     pull_request_number: Number(input.pullRequestNumber),
     pull_request_title: String(input.pullRequestTitle || ''),
@@ -6560,9 +6577,11 @@ async function createVibeIssue(connectorId, input, event, rule) {
       : null;
   let reviewIssue = null;
   if (reviewProjectId) {
-    // A tracked issue that still exists keeps its project; else the mapping.
+    // An existing issue keeps its project (tracked, else the destination's
+    // own, which pre-upgrade or unrecorded PRs use); else the mapping.
     for (const projectId of new Set([
       ...githubTrackedReviewProjects(source, connector, event.repo, event.number),
+      config.projectId,
       reviewProjectId,
     ])) {
       reviewIssue = await findGithubReviewIssue(connector, event, projectId);

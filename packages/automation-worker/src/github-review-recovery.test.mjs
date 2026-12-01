@@ -1976,6 +1976,19 @@ test("a mapping keeps already tracked review issues in place and routes newly tr
   assert.deepEqual(h.reviewNotifications, [prior, next]);
 });
 
+test("a review issue recorded only outside reviewPrTargets stays in place after mapping", async () => {
+  const h = harness();
+  await h.poll();
+  const [[prior]] = [...h.store.issues];
+  // Pre-upgrade PRs, or a settings save from a stale snapshot, lack targets/receipts.
+  h.github.config.reviewPrTargets = {};
+  h.github.config.reviewPrRuleReceipts = {};
+  h.github.config.reviewProjectMap = { "example/*": mappedProject };
+  const result = await h.poll();
+  assert.equal(result.open[0].issueId, prior);
+  assert.equal(h.store.issues.size, 1);
+});
+
 test("a deleted tracked review issue is recreated in the mapped project", async () => {
   const h = harness();
   await h.poll();
@@ -1996,12 +2009,18 @@ test("PR comment notifications use the tracked review issue's project, else the 
   await h.poll();
   h.github.config.reviewProjectMap = { "example/*": mappedProject };
   const sent = [];
-  h.context.vibeApi = async (_, method, endpoint, payload) => sent.push(payload.project_id);
-  for (const url of [pr.html_url, reviewEvent(43).url, "https://github.com/other/app/pull/3"])
+  // example/search#44 is linked only in another project (e.g. an own work issue).
+  const linked = { [reviewEvent(44).url]: [{ project_id: defaultProject }] };
+  h.context.vibeApi = async (_, method, endpoint, payload) => {
+    if (method === "GET")
+      return { pull_request_issues: linked[new URLSearchParams(endpoint.split("?")[1]).get("url")] || [] };
+    sent.push(payload.project_id);
+  };
+  for (const url of [pr.html_url, reviewEvent(43).url, reviewEvent(44).url, "https://github.com/other/app/pull/3"])
     await h.context.createVibePullRequestCommentNotification("vibe-default", {
       pullRequestUrl: url, pullRequestNumber: 1, actorName: "fixture-author",
     });
-  assert.deepEqual(sent, [h.target.config.projectId, mappedProject, h.target.config.projectId]);
+  assert.deepEqual(sent, [h.target.config.projectId, mappedProject, defaultProject, h.target.config.projectId]);
 });
 
 test("reviewProjectMap rejects anything but owner/repo or owner/* to a project id", () => {
@@ -2040,7 +2059,7 @@ test("adding repositories or project mappings does not replay their past PR acti
         id, issue_url: `https://fixture.invalid/issues/${pr.number}`,
         created_at: time(minutes), updated_at: time(minutes), user: { login: "fixture-author" },
       });
-      const comments = [comment(601, 24 * 60), comment(602, 3)];
+      const comments = [comment(601, 24 * 60), comment(602, 7)];
       const emitted = [];
       Object.assign(h.context, {
         githubRelatedPrs: async (_, __, repo) => repo === added ? [{ ...pr, repository: added }] : [],

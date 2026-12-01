@@ -339,18 +339,22 @@ miss would never be re-tried.
   id>"}`. An exact `owner/repo` beats its `owner/*` pattern; unmapped
   repositories use the destination connector's `projectId`. A mapped project
   uses its own `review` tag (created if missing) and its "To do" status (else
-  its first visible status). PR comment notifications for a mapped repository
-  are filed under the mapped project, where its PR is linked. The settings
+  its first visible status). A PR comment notification is filed under the
+  project of the PR's tracked review issue, else the mapped project if the PR
+  is linked there, else a project it is linked in, else the mapped project. The settings
   editor offers a project per listed repository and owner. With
   `vk automation connectors upsert`, send the whole connector (from
   `vk automation status --json`) plus the map: an upsert replaces the config,
   and only PR activity cursors are carried over.
   Vibe cannot move an issue between projects, and Autopilot's review ledger
   keys a PR to its issue. A mapping therefore applies to PRs tracked after it
-  is saved: an already tracked review issue stays in its project (re-requests
-  and PR comment notifications included) while that project is still the
-  destination's `projectId` or a mapped project. If that issue is deleted, the
-  next delivery creates one in the mapped project. Autopilot reconciliation of
+  is saved: an existing review issue stays in its project (re-requests and PR
+  comment notifications included) while that project is still the
+  destination's `projectId` or any mapped project; remapping a repository away
+  from a project that is no longer mapped anywhere re-creates its open review
+  issues in the new project. If a tracked issue is deleted, the PR stays
+  missing until a re-delivery (e.g. a rule change), which creates it in the
+  mapped project. Autopilot reconciliation of
   a mapped project needs a `vibe_kanban` connector whose `projectId` is that
   project.
   Imported PRs are tagged `review` in Vibe before the PR is linked: linking an
