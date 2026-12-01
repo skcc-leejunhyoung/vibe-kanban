@@ -3114,6 +3114,24 @@ export const agentsApi = {
     return `/api/agents/discovered-options/ws?${params.toString()}`;
   },
 
+  getCodexHostServiceTier: async (
+    variant: string | null | undefined,
+    workspaceId: string | undefined,
+    sessionId: string | undefined,
+    hostId: string | null
+  ): Promise<string | null> => {
+    const params = new URLSearchParams();
+    if (variant) params.set('variant', variant);
+    if (workspaceId) params.set('workspace_id', workspaceId);
+    if (sessionId) params.set('session_id', sessionId);
+    const path = '/api/agents/codex/host-service-tier';
+    const response = await makeHostAwareRequest(
+      params.size ? `${path}?${params}` : path,
+      hostId
+    );
+    return handleApiResponse<string | null>(response);
+  },
+
   getPresetOptions: async (
     query: AgentPresetOptionsQuery,
     hostId: string | null

@@ -96,10 +96,17 @@ impl CommitReminder {
     }
 }
 
+/// Persists a model selection on the execution that received the settings command.
+#[async_trait::async_trait]
+pub trait SessionModelStore: std::fmt::Debug + Send + Sync {
+    async fn save(&self, model: Option<&str>, tier: Option<&str>) -> std::io::Result<()>;
+}
+
 /// Environment variables to inject into executor processes
 #[derive(Debug, Clone)]
 pub struct ExecutionEnv {
     pub vars: HashMap<String, String>,
+    pub session_model_store: Option<std::sync::Arc<dyn SessionModelStore>>,
     pub repo_context: RepoContext,
     pub commit_reminder: bool,
     pub commit_reminder_prompt: String,
@@ -118,6 +125,7 @@ impl ExecutionEnv {
     ) -> Self {
         Self {
             vars: HashMap::new(),
+            session_model_store: None,
             repo_context,
             commit_reminder,
             commit_reminder_prompt,

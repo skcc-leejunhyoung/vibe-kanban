@@ -175,6 +175,10 @@ describe('composer slash command settings', () => {
     expect(() =>
       composerSlashCommandOverrides('/fast ultrafast', codex, fastOnly)
     ).toThrow('Select a model');
+    expect(
+      composerSlashCommandOverrides('/fast', codex, fastOnly, 'ultrafast')
+        ?.service_tier
+    ).toBe('priority');
   });
 
   it('validates fast arguments and model capabilities before dispatch', () => {
@@ -191,6 +195,45 @@ describe('composer slash command settings', () => {
         models
       )
     ).toThrow('Select a model');
+  });
+
+  it('toggles the effective host tier and gives explicit Standard precedence', () => {
+    for (const host of ['priority', 'ultrafast']) {
+      expect(
+        composerSlashCommandOverrides('/fast', codex, models, host)
+          ?.service_tier
+      ).toBeNull();
+      expect(
+        composerSlashCommandOverrides(
+          '/fast',
+          { ...codex, service_tier: null },
+          models,
+          host
+        )?.service_tier
+      ).toBe('priority');
+    }
+    expect(
+      composerSlashCommandOverrides('/fast', codex, models, null)?.service_tier
+    ).toBe('priority');
+  });
+
+  it('retains the tier and effort for the current model, including its OpenAI provider prefix', () => {
+    const config = {
+      ...codex,
+      model_id: 'openai/synthetic-model',
+      service_tier: 'ultrafast',
+      reasoning_id: 'low',
+    };
+    expect(
+      composerSlashCommandOverrides('/model synthetic-model', config, models)
+    ).toEqual({});
+    expect(
+      composerSlashCommandOverrides(
+        '/config model=synthetic-model effort=high',
+        config,
+        models
+      )
+    ).toEqual({ reasoning_id: 'high' });
   });
 
   it('updates the same fields as the model selector and clears stale reasoning', () => {

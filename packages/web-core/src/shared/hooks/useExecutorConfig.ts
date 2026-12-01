@@ -24,7 +24,6 @@ function getProfileKey(
 }
 
 const OVERRIDE_FIELDS = [
-  'model_id',
   'agent_id',
   'reasoning_id',
   'permission_policy',
@@ -159,6 +158,21 @@ function useEffectiveOverrides(
       variant: resolvedVariant,
     };
 
+    const sources = [
+      userSelections,
+      scratchMatches ? scratchConfig : null,
+      lastUsedMatches ? lastUsedConfig : null,
+      presetOptions,
+    ];
+    const modelSource = sources.find(
+      (source) => source?.model_id !== undefined
+    );
+    if (modelSource) {
+      // Clearing a session model restores the profile's model, including legacy presets.
+      resolved.model_id =
+        modelSource.model_id ?? presetOptions?.model_id ?? null;
+    }
+
     for (const field of OVERRIDE_FIELDS) {
       const modelMustMatch = field === 'reasoning_id';
       const scratchModelMatches =
@@ -183,17 +197,15 @@ function useEffectiveOverrides(
 
     // A tier belongs to the winning model selection, including explicit Standard
     // (null) and an explicit model with no tier (inherit the host setting).
-    const tierSource = [
-      userSelections,
-      scratchMatches ? scratchConfig : null,
-      lastUsedMatches ? lastUsedConfig : null,
-      presetOptions,
-    ].find(
+    const tierSource = sources.find(
       (source) =>
-        source && (source.model_id != null || source.service_tier !== undefined)
+        source?.model_id !== undefined || source?.service_tier !== undefined
     );
-    if (tierSource?.service_tier !== undefined)
-      resolved.service_tier = tierSource.service_tier;
+    const tier =
+      tierSource?.model_id === null && tierSource.service_tier === undefined
+        ? presetOptions?.service_tier
+        : tierSource?.service_tier;
+    if (tier !== undefined) resolved.service_tier = tier;
 
     return resolved;
   }, [
@@ -381,23 +393,20 @@ export function useExecutorConfig({
         if ('model_id' in partial && !('reasoning_id' in partial)) {
           delete next.reasoning_id;
         }
-        const persistedConfig = executor.effective
-          ? {
-              ...(!('model_id' in next) &&
-              resolvedExecutorConfig?.service_tier !== undefined
-                ? {
-                    model_id: resolvedExecutorConfig.model_id,
-                    service_tier: resolvedExecutorConfig.service_tier,
-                  }
-                : {}),
-              ...next,
-              executor: executor.effective,
-              variant: variant.resolved,
-            }
-          : null;
-        // Persist with current effective executor/variant
-        if (persistedConfig) {
-          persist(persistedConfig);
+        if (executor.effective) {
+          const saved = {
+            ...resolvedExecutorConfig,
+            ...next,
+            executor: executor.effective,
+            variant: variant.resolved,
+          };
+          if ('model_id' in next) {
+            // The draft must carry the winning model even when its tier is inherited.
+            // Avoid copying the previous model's settings onto a new selection.
+            if (!('service_tier' in next)) delete saved.service_tier;
+            if (!('reasoning_id' in next)) delete saved.reasoning_id;
+          }
+          persist(saved);
         }
         return next;
       });

@@ -714,6 +714,26 @@ impl ExecutionProcess {
         })
     }
 
+    pub async fn save_model_selection(
+        pool: &SqlitePool,
+        execution_id: Uuid,
+        model: Option<&str>,
+        tier: Option<&str>,
+    ) -> Result<(), ExecutionProcessError> {
+        // Update only this command's selection; preserve the rest of the action and its chain.
+        let result = sqlx::query(
+            "UPDATE execution_processes SET executor_action = json_set(executor_action,
+                 '$.typ.executor_config.model_id', ?, '$.typ.executor_config.service_tier', ?),
+                 updated_at = CURRENT_TIMESTAMP WHERE id = ? AND dropped = FALSE AND status = 'running'"
+        ).bind(model).bind(tier).bind(execution_id).execute(pool).await?;
+        if result.rows_affected() != 1 {
+            return Err(ExecutionProcessError::UpdateFailed(
+                "The session settings command is no longer running".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Fetch the latest CodingAgent executor *config* for a session — the full
     /// [`ExecutorConfig`] including the user's model/reasoning/agent overrides,
     /// not just the profile identity. Returns None if no CodingAgent execution
@@ -857,11 +877,60 @@ impl ExecutionProcess {
 }
 
 #[cfg(test)]
-mod stop_transition_tests {
+mod tests {
     use sqlx::{Row, sqlite::SqlitePoolOptions};
     use uuid::Uuid;
 
     use super::{ExecutionProcess, ExecutionProcessStatus};
+
+    #[tokio::test]
+    async fn a_tier_command_only_changes_its_running_action() {
+        use serde_json::{Value, json};
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE execution_processes (id BLOB PRIMARY KEY, executor_action TEXT, status TEXT, dropped BOOLEAN, updated_at TEXT)")
+            .execute(&pool).await.unwrap();
+        let initial = json!({"typ":{"executor_config":{"model_id":"test-fast","reasoning_id":"high"}},"next_action":{}});
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO execution_processes VALUES (?, ?, 'running', false, NULL)")
+            .bind(id)
+            .bind(initial.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        for tier in [Some("ultrafast"), None] {
+            ExecutionProcess::save_model_selection(&pool, id, Some("test"), tier)
+                .await
+                .unwrap();
+            let saved: sqlx::types::Json<Value> =
+                sqlx::query_scalar("SELECT executor_action FROM execution_processes WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let mut expected = initial.clone();
+            expected["typ"]["executor_config"]["model_id"] = json!("test");
+            expected["typ"]["executor_config"]["service_tier"] = json!(tier);
+            assert_eq!(saved.0, expected);
+        }
+        for (status, dropped) in [("completed", false), ("running", true)] {
+            sqlx::query("UPDATE execution_processes SET status = ?, dropped = ? WHERE id = ?")
+                .bind(status)
+                .bind(dropped)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(
+                ExecutionProcess::save_model_selection(&pool, id, None, Some("priority"))
+                    .await
+                    .is_err()
+            );
+        }
+    }
 
     #[tokio::test]
     async fn a_late_spawn_failure_cannot_overwrite_a_stop() {

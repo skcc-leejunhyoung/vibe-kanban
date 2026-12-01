@@ -67,7 +67,7 @@ async fn run_migrations(pool: &Pool<Sqlite>) -> Result<(), Error> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct DBService {
     pub pool: Pool<Sqlite>,
 }

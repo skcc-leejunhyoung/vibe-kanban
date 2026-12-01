@@ -53,6 +53,7 @@ vi.mock('react-i18next', () => ({
 const discovery = vi.hoisted(() => ({
   error: null as string | null,
   config: null as ModelSelectorConfig | null,
+  preset: null as ExecutorConfig | null,
 }));
 vi.mock('@/shared/hooks/useExecutorDiscovery', () => ({
   useModelSelectorConfig: () => ({
@@ -64,7 +65,7 @@ vi.mock('@/shared/hooks/useExecutorDiscovery', () => ({
   }),
 }));
 vi.mock('@/shared/hooks/usePresetOptions', () => ({
-  usePresetOptions: () => ({ data: null }),
+  usePresetOptions: () => ({ data: discovery.preset }),
 }));
 // Per-host user systems, keyed by host id (`null` = this machine).
 const hostSystems = vi.hoisted(() => ({
@@ -170,6 +171,7 @@ beforeEach(() => {
   menuItems.clear();
   discovery.error = null;
   discovery.config = null;
+  discovery.preset = null;
   hostSystems.byHost.clear();
   hostSystems.contextHostId = null;
   updateRecentModels.mockClear();
@@ -225,10 +227,17 @@ describe('ModelSelectorContainer with session overrides', () => {
   let current: ExecutorConfig | null = null;
   let applyCommand: (prompt: string) => void;
   const persisted: ExecutorConfig[] = [];
-  function Chat({ lastUsed }: { lastUsed: ExecutorConfig }) {
+  function Chat({
+    lastUsed,
+    scratch,
+  }: {
+    lastUsed: ExecutorConfig;
+    scratch?: ExecutorConfig;
+  }) {
     const ec = useExecutorConfig({
       profiles,
       lastUsedConfig: lastUsed,
+      scratchConfig: scratch,
       onPersist: (config) => persisted.push(config),
     });
     current = ec.executorConfig;
@@ -289,6 +298,48 @@ describe('ModelSelectorContainer with session overrides', () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  it('keeps a restored host-default draft when only its effort changes', async () => {
+    const previous = { ...lastUsed, service_tier: 'ultrafast' };
+    await act(() =>
+      root.render(<Chat lastUsed={previous} scratch={lastUsed} />)
+    );
+    await act(() => popover.onReasoningSelect('low'));
+    const saved = JSON.parse(JSON.stringify(persisted.at(-1)));
+    expect(saved.model_id).toBe(lastUsed.model_id);
+    expect(saved).not.toHaveProperty('service_tier');
+    await act(() => root.render(null));
+    await act(() => root.render(<Chat lastUsed={previous} scratch={saved} />));
+    expect(current?.service_tier).toBeUndefined();
+    expect(current?.reasoning_id).toBe('low');
+  });
+
+  it('keeps a reset model on the default after reopening a draft', async () => {
+    const previous = {
+      ...lastUsed,
+      model_id: 'gpt-5.4',
+      service_tier: 'priority',
+    };
+    await act(() => root.render(<Chat lastUsed={previous} />));
+    await act(() => popover.onModelSelect(null));
+    const saved = JSON.parse(JSON.stringify(persisted.at(-1)));
+    await act(() => root.render(null));
+    await act(() => root.render(<Chat lastUsed={previous} scratch={saved} />));
+    expect(popover.selectedModelId).toBe(modelConfig.default_model);
+    expect(current?.service_tier).toBeUndefined();
+  });
+
+  it('uses the legacy preset model and its Fast tier after clearing a session override', async () => {
+    discovery.config = { ...modelConfig, default_model: 'gpt-5.4' };
+    discovery.preset = { ...lastUsed, model_id: 'gpt-5.5-fast' };
+    await act(() =>
+      root.render(<Chat lastUsed={{ ...lastUsed, model_id: 'gpt-5.4' }} />)
+    );
+    await act(() => popover.onModelSelect(null));
+    expect(popover.selectedModelId).toBe('gpt-5.5');
+    await act(() => applyCommand('/fast'));
+    expect(current).toMatchObject({ model_id: 'gpt-5.5', service_tier: null });
   });
 
   it('keeps the effort when Fast is toggled on and off', async () => {

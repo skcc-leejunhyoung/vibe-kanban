@@ -61,6 +61,10 @@ pub fn router() -> Router<DeploymentImpl> {
         .route("/agents/check-availability", get(check_agent_availability))
         .route("/agents/preset-options", get(get_agent_preset_options))
         .route(
+            "/agents/codex/host-service-tier",
+            get(codex_host_service_tier),
+        )
+        .route(
             "/agents/discovered-options/ws",
             get(stream_executor_discovered_options_ws),
         )
@@ -863,6 +867,69 @@ async fn check_agent_availability(
 pub struct AgentPresetOptionsQuery {
     pub executor: BaseCodingAgent,
     pub variant: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CodexHostTierQuery {
+    variant: Option<String>,
+    workspace_id: Option<Uuid>,
+    session_id: Option<Uuid>,
+}
+
+async fn codex_host_service_tier(
+    State(deployment): State<DeploymentImpl>,
+    Query(query): Query<CodexHostTierQuery>,
+) -> Result<ResponseJson<ApiResponse<Option<String>>>, ApiError> {
+    use db::models::{session::Session, workspace::Workspace};
+    let pool = &deployment.db().pool;
+    let workspace_dir = if let Some(id) = query.session_id {
+        let session = Session::find_by_id(pool, id)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)?;
+        if query
+            .workspace_id
+            .is_some_and(|id| id != session.workspace_id)
+        {
+            return Err(ApiError::BadRequest(
+                "Session does not belong to workspace".into(),
+            ));
+        }
+        Some((session.workspace_id, session.agent_working_dir))
+    } else if let Some(id) = query.workspace_id {
+        Some((id, Session::resolve_agent_working_dir(pool, id).await?))
+    } else {
+        None
+    };
+    let cwd = if let Some((id, relative)) = workspace_dir {
+        let ws = Workspace::find_by_id(pool, id)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)?;
+        let root = ws
+            .container_ref
+            .as_deref()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| ApiError::BadRequest("Workspace checkout is not ready".into()))?;
+        Some(
+            std::path::Path::new(root)
+                .join(relative.unwrap_or_default())
+                .to_string_lossy()
+                .into_owned(),
+        )
+    } else {
+        None
+    };
+    let profile = ExecutorProfileId {
+        executor: BaseCodingAgent::Codex,
+        variant: query.variant,
+    };
+    let Some(executors::executors::CodingAgent::Codex(codex)) =
+        ExecutorConfigs::get_cached().get_coding_agent(&profile)
+    else {
+        return Err(ApiError::BadRequest("Unknown Codex profile".into()));
+    };
+    Ok(ResponseJson(ApiResponse::success(
+        codex.host_service_tier(cwd).await?,
+    )))
 }
 
 async fn get_agent_preset_options(

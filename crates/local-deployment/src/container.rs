@@ -39,7 +39,7 @@ use executors::{
         coding_agent_initial::CodingAgentInitialRequest,
     },
     approvals::{ExecutorApprovalService, NoopExecutorApprovalService},
-    env::{ExecutionEnv, RepoContext},
+    env::{ExecutionEnv, RepoContext, SessionModelStore},
     executors::{
         BaseCodingAgent, CancellationToken, ExecutorExitResult, ExecutorExitSignal,
         StandardCodingAgentExecutor, SubagentLiveHandle,
@@ -4064,6 +4064,21 @@ fn failure_exit_status() -> std::process::ExitStatus {
     }
 }
 
+#[derive(Debug)]
+struct ExecutionModelStore {
+    db: DBService,
+    execution_id: Uuid,
+}
+
+#[async_trait]
+impl SessionModelStore for ExecutionModelStore {
+    async fn save(&self, model: Option<&str>, tier: Option<&str>) -> std::io::Result<()> {
+        ExecutionProcess::save_model_selection(&self.db.pool, self.execution_id, model, tier)
+            .await
+            .map_err(std::io::Error::other)
+    }
+}
+
 #[async_trait]
 impl ContainerService for LocalContainerService {
     #[cfg(test)]
@@ -4484,6 +4499,12 @@ impl ContainerService for LocalContainerService {
             commit_reminder_enabled,
             commit_reminder_prompt,
         );
+        if executor_action.base_executor() == Some(BaseCodingAgent::Codex) {
+            env.session_model_store = Some(Arc::new(ExecutionModelStore {
+                db: self.db.clone(),
+                execution_id: execution_process.id,
+            }));
+        }
         if opencode_memory
             && let Some(repo) = opencode_workspace_repo(
                 &self.git,

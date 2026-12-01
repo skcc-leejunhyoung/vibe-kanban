@@ -6,8 +6,8 @@ use std::{
 
 use chrono::{Datelike, NaiveDate};
 use codex_app_server_protocol::{
-    ConfigEdit, ConfigReadResponse, GetAccountTokenUsageResponse, JSONRPCNotification,
-    MergeStrategy, ReviewTarget,
+    ConfigReadResponse, GetAccountTokenUsageResponse, JSONRPCNotification, ReviewTarget,
+    ThreadStartParams,
 };
 use codex_protocol::protocol::{AgentMessageEvent, ErrorEvent, EventMsg};
 use serde_json::json;
@@ -15,10 +15,10 @@ use serde_json::json;
 use super::{
     Codex,
     client::{AppServerClient, LogWriter},
-    codex_home, collect_model_pages, continue_thread, fork_params_from,
+    codex_home, collect_model_pages, continue_thread,
 };
 use crate::{
-    env::ExecutionEnv,
+    env::{ExecutionEnv, SessionModelStore},
     executors::{
         ExecutorError, ExecutorExitResult, SlashCommandDescription, SpawnedChild,
         utils::{SlashCommandCall, parse_slash_command},
@@ -481,6 +481,20 @@ impl Codex {
         let command_parts = self.build_command_builder()?.build_initial()?;
         let session_id = session_id.map(|s| s.to_string());
         let mut thread_start_params = self.build_thread_start_params(current_dir, env);
+        let store = env.session_model_store.clone();
+        let is_custom = matches!(
+            command,
+            CodexSlashCommand::Fast(_) | CodexSlashCommand::Status
+        ) && matches!(
+            self.selected_model(),
+            Some(super::SelectedModel::Custom { .. })
+        );
+        let stored_model = if is_custom {
+            self.model.as_deref()
+        } else {
+            super::resolve_model(self.model.as_deref()).0
+        }
+        .map(str::to_owned);
         let cwd = current_dir.to_path_buf();
         let discard_from_turn = self.discard_from_turn.clone();
 
@@ -512,7 +526,7 @@ impl Codex {
                     }
                     CodexSlashCommand::Status => {
                         let message =
-                            fetch_status_message(&client, session_id.as_deref(), thread_start_params.service_tier.as_ref())
+                            fetch_status_message(&client, session_id.as_deref(), &thread_start_params, is_custom)
                                 .await?;
                         log_event_raw(client.log_writer(), message).await?;
                         exit_signal_tx
@@ -567,45 +581,11 @@ impl Codex {
                         exit_signal_tx.send_exit_signal(ExecutorExitResult::Success).await;
                     }
                     CodexSlashCommand::Fast(action) => {
-                        let config = client.config_read(Some(cwd.to_string_lossy().into_owned()), false).await?.config;
-                        let current = thread_start_params.service_tier.as_ref()
-                            .unwrap_or(&config.service_tier).as_deref();
-                        let tier = match action {
-                            FastAction::Status => {
-                                let message = format!("**Service tier:** {}", tier_label(current));
-                                log_event_raw(client.log_writer(), message).await?;
-                                exit_signal_tx.send_exit_signal(ExecutorExitResult::Success).await;
-                                return Ok(());
-                            }
-                            FastAction::Standard => None,
-                            FastAction::Fast => Some("priority"),
-                            FastAction::Ultrafast => Some("ultrafast"),
-                            FastAction::Toggle if matches!(current, Some("priority" | "fast" | "ultrafast")) => None,
-                            FastAction::Toggle => Some("priority"),
-                        };
-                        if let Some(tier) = tier {
-                            let models = collect_model_pages(|cursor| client.model_list(cursor)).await?;
-                            let model_id = thread_start_params.model.as_ref().or(config.model.as_ref());
-                            let model = models.iter().find(|m| model_id.map_or(m.is_default, |id| *id == m.model));
-                            if !model.is_some_and(|m| super::advertised_service_tiers(m).iter().any(|t| t.id == tier)) {
-                                return Err(ExecutorError::Io(std::io::Error::other(format!("Selected model does not advertise the {tier} service tier"))));
-                            }
-                        }
-                        // Composer settings are saved in ExecutorConfig. Direct CLI commands
-                        // keep their native config-write behavior when there is no thread.
-                        if let Some(old_thread_id) = session_id {
-                            let mut fork = fork_params_from(old_thread_id, thread_start_params);
-                            fork.service_tier = Some(tier.map(str::to_owned));
-                            fork.before_turn_id = discard_from_turn;
-                            client.thread_fork(fork).await?;
-                        } else {
-                            client.config_batch_write(vec![ConfigEdit {
-                                key_path: "service_tier".to_string(),
-                                value: json!(tier),
-                                merge_strategy: MergeStrategy::Replace,
-                            }]).await?;
-                        }
-                        let message = format!("**Service tier:** {}", tier_label(tier));
+                        let config = client.config_read(thread_start_params.cwd.clone(), false).await?;
+                        let message = handle_fast_command(
+                            &client, action, &thread_start_params, &config,
+                            is_custom, stored_model.as_deref(), store.as_deref(),
+                        ).await?;
                         log_event_raw(client.log_writer(), message).await?;
                         exit_signal_tx
                             .send_exit_signal(ExecutorExitResult::Success)
@@ -905,10 +885,80 @@ async fn fetch_diff_message(current_dir: &Path, env: &ExecutionEnv) -> Result<St
     Ok(sections.join("\n\n"))
 }
 
+async fn selected_service_tiers(
+    client: &AppServerClient,
+    params: &ThreadStartParams,
+    config: &ConfigReadResponse,
+    is_custom: bool,
+) -> Result<Vec<super::ModelServiceTier>, ExecutorError> {
+    if is_custom {
+        return Ok(Vec::new());
+    }
+    let id = params.model.as_ref().or(config.config.model.as_ref());
+    let models = collect_model_pages(|cursor| client.model_list(cursor)).await?;
+    Ok(models
+        .iter()
+        .find(|m| id.map_or(m.is_default, |id| id == &m.model))
+        .map(super::advertised_service_tiers)
+        .unwrap_or_default())
+}
+
+fn effective_tier<'a>(
+    tier: Option<&'a str>,
+    advertised: &[super::ModelServiceTier],
+) -> Option<&'a str> {
+    let tier = tier.map(|id| if id == "fast" { "priority" } else { id });
+    tier.filter(|id| advertised.iter().any(|option| option.id == *id))
+}
+
+async fn handle_fast_command(
+    client: &AppServerClient,
+    action: FastAction,
+    params: &ThreadStartParams,
+    config: &ConfigReadResponse,
+    is_custom: bool,
+    model: Option<&str>,
+    store: Option<&dyn SessionModelStore>,
+) -> Result<String, ExecutorError> {
+    let configured = params
+        .service_tier
+        .as_ref()
+        .unwrap_or(&config.config.service_tier)
+        .as_deref();
+    let advertised = match action {
+        FastAction::Standard => Vec::new(),
+        FastAction::Status if configured.is_none() => Vec::new(),
+        _ => selected_service_tiers(client, params, config, is_custom).await?,
+    };
+    let current = effective_tier(configured, &advertised);
+    let tier = match action {
+        FastAction::Status => return Ok(format!("**Service tier:** {}", tier_label(current))),
+        FastAction::Standard => None,
+        FastAction::Toggle if matches!(current, Some("priority" | "ultrafast")) => None,
+        FastAction::Fast | FastAction::Toggle => Some("priority"),
+        FastAction::Ultrafast => Some("ultrafast"),
+    };
+    if let Some(id) = tier
+        && !advertised.iter().any(|option| option.id == id)
+    {
+        return Err(ExecutorError::Io(std::io::Error::other(format!(
+            "Selected model does not advertise the {id} service tier"
+        ))));
+    }
+    let store = store.ok_or_else(|| {
+        ExecutorError::Io(std::io::Error::other(
+            "Session settings storage is unavailable",
+        ))
+    })?;
+    store.save(model, tier).await.map_err(ExecutorError::Io)?;
+    Ok(format!("**Service tier:** {}", tier_label(tier)))
+}
+
 async fn fetch_status_message(
     client: &AppServerClient,
     thread_id: Option<&str>,
-    session_tier: Option<&Option<String>>,
+    params: &ThreadStartParams,
+    is_custom: bool,
 ) -> Result<String, ExecutorError> {
     let mut lines = vec!["# Session Status\n".to_string()];
 
@@ -917,7 +967,7 @@ async fn fetch_status_message(
         None => None,
     };
 
-    let config_resp = client.config_read(None, false).await.ok();
+    let config_resp = client.config_read(params.cwd.clone(), false).await.ok();
 
     lines.push("## Configuration".to_string());
     if let Some(ctx) = rollout.as_ref().and_then(|r| r.turn_context.as_ref()) {
@@ -963,12 +1013,26 @@ async fn fetch_status_message(
         lines.push("_Config unavailable_".to_string());
     }
 
-    let tier = session_tier.map(Option::as_deref).unwrap_or_else(|| {
-        config_resp
-            .as_ref()
-            .and_then(|r| r.config.service_tier.as_deref())
-    });
-    lines.push(format!("- **Service Tier**: `{}`", tier_label(tier)));
+    let tier = params
+        .service_tier
+        .as_ref()
+        .map(Option::as_deref)
+        .unwrap_or_else(|| {
+            config_resp
+                .as_ref()
+                .and_then(|r| r.config.service_tier.as_deref())
+        });
+    let label = match (tier, &config_resp) {
+        (None | Some("default"), _) => "Standard",
+        (_, Some(config)) => {
+            match selected_service_tiers(client, params, config, is_custom).await {
+                Ok(tiers) => tier_label(effective_tier(tier, &tiers)),
+                Err(_) => "Unknown",
+            }
+        }
+        _ => "Unknown",
+    };
+    lines.push(format!("- **Service Tier**: `{label}`"));
 
     // Thread info
     if let Some(thread_id) = thread_id {

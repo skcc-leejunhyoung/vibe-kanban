@@ -518,10 +518,21 @@ pub(crate) async fn continue_thread(
             Err(err) => tracing::warn!("Codex could not fork before a dropped turn: {err}"),
         }
     }
-    match client
-        .thread_resume(resume_params_from(thread_id.clone(), params.clone()))
-        .await
-    {
+    let resumed = async {
+        let mut resume = resume_params_from(thread_id.clone(), params.clone());
+        if resume.service_tier.is_none() {
+            // An omitted serviceTier restores the old thread's tier. Set the host's current
+            // config layer on this resume, including null when the host has no tier.
+            let host = client.config_read(resume.cwd.clone(), false).await?.config;
+            resume
+                .config
+                .get_or_insert_with(HashMap::new)
+                .insert("service_tier".into(), serde_json::json!(host.service_tier));
+        }
+        client.thread_resume(resume).await
+    }
+    .await;
+    match resumed {
         Ok(response) => return Ok((response.thread.id, response.model)),
         Err(err) => tracing::warn!("Codex thread/resume failed, forking instead: {err}"),
     }
@@ -1047,6 +1058,19 @@ impl Codex {
         self.probe_app_server(MODEL_DISCOVERY_TIMEOUT, "discovering Codex models", {
             |client| async move { collect_model_pages(|cursor| client.model_list(cursor)).await }
         })
+        .await
+    }
+
+    /// Resolve the execution host's layered configuration without starting a thread.
+    pub async fn host_service_tier(
+        &self,
+        cwd: Option<String>,
+    ) -> Result<Option<String>, ExecutorError> {
+        self.probe_app_server(
+            MODEL_DISCOVERY_TIMEOUT,
+            "reading the Codex service tier",
+            |client| async move { Ok(client.config_read(cwd, false).await?.config.service_tier) },
+        )
         .await
     }
 
@@ -2013,6 +2037,7 @@ done
             vec![
                 result(json!({ "thread": thread_json("tip", Some("root")) })),
                 result(json!({ "thread": thread_json("root", None) })),
+                result(json!({"config":{"service_tier":"ultrafast"}, "origins":{}})),
                 result(session_json("tip", Some("root"))),
             ],
             None,
@@ -2022,13 +2047,35 @@ done
         assert_eq!(thread_id, "tip");
         assert_eq!(
             methods(&requests),
-            ["thread/read", "thread/read", "thread/resume"]
+            ["thread/read", "thread/read", "config/read", "thread/resume"]
         );
-        let resume = &requests[2]["params"];
+        let resume = &requests[3]["params"];
+        assert!(resume.get("serviceTier").is_none());
+        assert_eq!(resume["config"]["service_tier"], "ultrafast");
         assert_eq!(resume["threadId"], "tip");
         assert_eq!(resume["excludeTurns"], true);
         assert_eq!(resume["cwd"], "/tmp/project");
         assert_eq!(resume["developerInstructions"], "Profile rules");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unavailable_host_config_forks_with_the_host_default() {
+        let (thread_id, requests) = continue_against(
+            vec![
+                result(json!({ "thread": thread_json("tip", None) })),
+                refusal("configuration unavailable"),
+                result(session_json("forked", Some("tip"))),
+            ],
+            None,
+        )
+        .await;
+        assert_eq!(thread_id, "forked");
+        assert_eq!(
+            methods(&requests),
+            ["thread/read", "config/read", "thread/fork"]
+        );
+        assert!(requests[2]["params"].get("serviceTier").is_none());
     }
 
     /// Lineages built by earlier builds (one fork per turn) are too deep to
@@ -2095,6 +2142,7 @@ done
         let (thread_id, requests) = continue_against(
             vec![
                 result(json!({ "thread": thread_json("tip", None) })),
+                result(json!({"config":{}, "origins":{}})),
                 refusal("thread tip already has an active writer"),
                 result(session_json("forked", Some("tip"))),
             ],
@@ -2105,10 +2153,10 @@ done
         assert_eq!(thread_id, "forked");
         assert_eq!(
             methods(&requests),
-            ["thread/read", "thread/resume", "thread/fork"]
+            ["thread/read", "config/read", "thread/resume", "thread/fork"]
         );
         assert!(
-            requests[2]["params"]
+            requests[3]["params"]
                 .get("beforeTurnId")
                 .is_none_or(serde_json::Value::is_null)
         );
@@ -2122,6 +2170,7 @@ done
             vec![
                 result(json!({ "thread": thread_json("tip", None) })),
                 refusal("turn dropped-turn not found"),
+                result(json!({"config":{}, "origins":{}})),
                 result(session_json("tip", None)),
             ],
             Some("dropped-turn"),
@@ -2131,7 +2180,7 @@ done
         assert_eq!(thread_id, "tip");
         assert_eq!(
             methods(&requests),
-            ["thread/read", "thread/fork", "thread/resume"]
+            ["thread/read", "thread/fork", "config/read", "thread/resume"]
         );
     }
 

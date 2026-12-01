@@ -30,7 +30,8 @@ export function splitComposerSettingsPrompt(prompt: string) {
 export function composerSlashCommandOverrides(
   prompt: string,
   config: ExecutorConfig,
-  models?: ModelSelectorConfig | null
+  models?: ModelSelectorConfig | null,
+  hostTier?: string | null
 ): Partial<ExecutorConfig> | null {
   if (
     config.executor !== BaseCodingAgent.CODEX &&
@@ -98,9 +99,18 @@ export function composerSlashCommandOverrides(
     const current =
       config.service_tier === undefined && fast
         ? 'priority'
-        : config.service_tier;
+        : config.service_tier === undefined
+          ? hostTier
+          : config.service_tier;
+    if (!argument && current === undefined) {
+      throw new Error('The execution host service tier is unavailable.');
+    }
+    const currentId = current === 'fast' ? 'priority' : current;
+    const accelerated =
+      (currentId === 'priority' || currentId === 'ultrafast') &&
+      model?.service_tiers?.some((option) => option.id === currentId);
     const tier =
-      argument === 'off' || (!argument && current)
+      argument === 'off' || (!argument && accelerated)
         ? null
         : argument === 'ultrafast'
           ? 'ultrafast'
@@ -137,6 +147,22 @@ export function composerSlashCommandOverrides(
     if (/\s/.test(argument)) throw new Error('Usage: /model <model-id>');
     if (config.executor === BaseCodingAgent.CODEX) {
       const { modelId, fast } = legacyFastSelection(argument, models);
+      const selected = legacyFastSelection(
+        config.model_id ?? models?.default_model,
+        models
+      );
+      // A bare OpenAI id and the picker’s openai/<id> refer to the same model.
+      if (
+        modelId?.replace(/^openai\//i, '').toLowerCase() ===
+        selected.modelId?.replace(/^openai\//i, '').toLowerCase()
+      ) {
+        if (!fast && config.model_id) return {};
+        return {
+          model_id: modelId,
+          service_tier: fast ? 'priority' : config.service_tier,
+          reasoning_id: config.reasoning_id ?? null,
+        };
+      }
       return {
         model_id: modelId,
         service_tier: fast ? 'priority' : undefined,

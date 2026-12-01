@@ -11,24 +11,23 @@ use std::{
 use async_trait::async_trait;
 use codex_app_server_protocol::{
     AttestationGenerateResponse, ClientInfo, ClientNotification, ClientRequest,
-    CommandExecutionApprovalDecision, CommandExecutionRequestApprovalResponse,
-    ConfigBatchWriteParams, ConfigEdit, ConfigReadParams, ConfigReadResponse, ConfigWriteResponse,
-    CurrentTimeReadResponse, DynamicToolCallOutputContentItem, DynamicToolCallResponse,
-    FileChangeApprovalDecision, FileChangeRequestApprovalResponse, GetAccountParams,
-    GetAccountRateLimitsResponse, GetAccountResponse, GetAccountTokenUsageResponse,
-    InitializeCapabilities, InitializeParams, InitializeResponse, ItemCompletedNotification,
-    JSONRPCError, JSONRPCErrorError, JSONRPCNotification, JSONRPCRequest, JSONRPCResponse,
-    ListMcpServerStatusParams, ListMcpServerStatusResponse, McpServerStatusDetail, ModelListParams,
-    ModelListResponse, RateLimitSnapshot, RateLimitWindow, RequestId, ReviewStartParams,
-    ReviewStartResponse, ReviewTarget, ServerRequest, SkillsListParams, SkillsListResponse,
-    SortDirection, ThreadCompactStartParams, ThreadCompactStartResponse, ThreadForkParams,
-    ThreadForkResponse, ThreadHistoryMode, ThreadItem, ThreadItemEntry, ThreadItemsListParams,
-    ThreadItemsListResponse, ThreadReadParams, ThreadReadResponse, ThreadResumeParams,
-    ThreadResumeResponse, ThreadStartParams, ThreadStartResponse, ThreadTurnsListParams,
-    ThreadTurnsListResponse, ToolRequestUserInputAnswer, ToolRequestUserInputQuestion,
-    ToolRequestUserInputResponse, Turn, TurnCompletedNotification, TurnInterruptParams,
-    TurnInterruptResponse, TurnItemsView, TurnStartParams, TurnStartResponse, TurnStatus,
-    UserInput,
+    CommandExecutionApprovalDecision, CommandExecutionRequestApprovalResponse, ConfigReadParams,
+    ConfigReadResponse, CurrentTimeReadResponse, DynamicToolCallOutputContentItem,
+    DynamicToolCallResponse, FileChangeApprovalDecision, FileChangeRequestApprovalResponse,
+    GetAccountParams, GetAccountRateLimitsResponse, GetAccountResponse,
+    GetAccountTokenUsageResponse, InitializeCapabilities, InitializeParams, InitializeResponse,
+    ItemCompletedNotification, JSONRPCError, JSONRPCErrorError, JSONRPCNotification,
+    JSONRPCRequest, JSONRPCResponse, ListMcpServerStatusParams, ListMcpServerStatusResponse,
+    McpServerStatusDetail, ModelListParams, ModelListResponse, RateLimitSnapshot, RateLimitWindow,
+    RequestId, ReviewStartParams, ReviewStartResponse, ReviewTarget, ServerRequest,
+    SkillsListParams, SkillsListResponse, SortDirection, ThreadCompactStartParams,
+    ThreadCompactStartResponse, ThreadForkParams, ThreadForkResponse, ThreadHistoryMode,
+    ThreadItem, ThreadItemEntry, ThreadItemsListParams, ThreadItemsListResponse, ThreadReadParams,
+    ThreadReadResponse, ThreadResumeParams, ThreadResumeResponse, ThreadStartParams,
+    ThreadStartResponse, ThreadTurnsListParams, ThreadTurnsListResponse,
+    ToolRequestUserInputAnswer, ToolRequestUserInputQuestion, ToolRequestUserInputResponse, Turn,
+    TurnCompletedNotification, TurnInterruptParams, TurnInterruptResponse, TurnItemsView,
+    TurnStartParams, TurnStartResponse, TurnStatus, UserInput,
 };
 use codex_protocol::{
     config_types::{CollaborationMode, ModeKind, Settings},
@@ -446,22 +445,6 @@ impl AppServerClient {
         self.send_request::<TurnInterruptResponse>(request, "turn/interrupt")
             .await?;
         Ok(())
-    }
-
-    pub async fn config_batch_write(
-        &self,
-        edits: Vec<ConfigEdit>,
-    ) -> Result<ConfigWriteResponse, ExecutorError> {
-        let request = ClientRequest::ConfigBatchWrite {
-            request_id: self.next_request_id(),
-            params: ConfigBatchWriteParams {
-                edits,
-                file_path: None,
-                expected_version: None,
-                reload_user_config: false,
-            },
-        };
-        self.send_request(request, "config/batchWrite").await
     }
 
     pub async fn config_read(
@@ -1361,7 +1344,6 @@ fn request_id(request: &ClientRequest) -> RequestId {
         | ClientRequest::ThreadTurnsList { request_id, .. }
         | ClientRequest::ThreadItemsList { request_id, .. }
         | ClientRequest::ConfigRead { request_id, .. }
-        | ClientRequest::ConfigBatchWrite { request_id, .. }
         | ClientRequest::GetAccountRateLimits { request_id, .. }
         | ClientRequest::GetAccountTokenUsage { request_id, .. }
         | ClientRequest::SkillsList { request_id, .. }

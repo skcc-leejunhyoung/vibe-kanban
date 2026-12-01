@@ -74,6 +74,7 @@ import {
   composerSessionCommand,
   splitComposerSettingsPrompt,
 } from '@/shared/lib/composerSlashCommands';
+import { legacyFastSelection } from '@/shared/lib/modelSelector';
 import { publishChatExecutorConfig } from '@/shared/lib/chatExecutorConfig';
 import { formatDateShortWithTime } from '@/shared/lib/date';
 import { toPrettyCase } from '@/shared/lib/string';
@@ -103,6 +104,7 @@ import {
 import { SettingsDialog } from '@/shared/dialogs/settings/SettingsDialog';
 import { useActionVisibilityContext } from '@/shared/hooks/useActionVisibilityContext';
 import {
+  agentsApi,
   sessionsApi,
   workspacesApi,
   queueApi,
@@ -937,6 +939,14 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     onPersist: (cfg) => void saveToScratch(localMessageRef.current, cfg),
   });
 
+  const executorConfigRef = useRef(executorConfig);
+  useEffect(() => {
+    executorConfigRef.current = executorConfig;
+    return () => {
+      executorConfigRef.current = null;
+    };
+  }, [executorConfig]);
+
   // Expose the composer's resolved agent selection to command palette actions
   // (Start Review / Review and create PR) so they run with this config instead
   // of the backend's last-executed fallback. Published entries persist past
@@ -1446,10 +1456,36 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       try {
         const { commandPrompt, remainingMessage } =
           splitComposerSettingsPrompt(prompt);
+        let hostTier: string | null | undefined;
+        if (
+          commandPrompt.toLowerCase() === '/fast' &&
+          executorConfig.executor === BaseCodingAgent.CODEX &&
+          executorConfig.service_tier === undefined &&
+          modelSelectorConfig &&
+          !legacyFastSelection(
+            executorConfig.model_id ?? modelSelectorConfig.default_model,
+            modelSelectorConfig
+          ).fast
+        ) {
+          const draft = localMessageRef.current;
+          hostTier = await agentsApi.getCodexHostServiceTier(
+            executorConfig.variant,
+            workspaceId,
+            sessionId,
+            hostId ?? null
+          );
+          if (
+            sessionIdRef.current !== sessionId ||
+            executorConfigRef.current !== executorConfig ||
+            draft !== localMessageRef.current
+          )
+            return true;
+        }
         const overrides = composerSlashCommandOverrides(
           commandPrompt,
           executorConfig,
-          modelSelectorConfig
+          modelSelectorConfig,
+          hostTier
         );
         const action = composerSessionCommand(
           commandPrompt,

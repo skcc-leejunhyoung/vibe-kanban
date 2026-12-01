@@ -7,6 +7,7 @@ import {
   composerSessionCommand,
   splitComposerSettingsPrompt,
 } from '@/shared/lib/composerSlashCommands';
+import { legacyFastSelection } from '@/shared/lib/modelSelector';
 import { buildAgentPrompt } from '@/shared/lib/promptMessage';
 import { formatDateShortWithTime } from '@/shared/lib/date';
 import { ApiError } from '@/shared/lib/api';
@@ -23,7 +24,7 @@ const source = ts.createSourceFile(
   ts.ScriptKind.TSX
 );
 function callback(name: string, provided: Record<string, unknown>) {
-  const bindings = { composerSessionCommand, ...provided };
+  const bindings = { composerSessionCommand, legacyFastSelection, ...provided };
   let expression = '';
   function visit(node: ts.Node) {
     if (
@@ -283,6 +284,53 @@ describe('Vibe session slash commands', () => {
       t: (key: string) => key,
     };
   }
+
+  it.each(['unchanged', 'draft', 'session', 'model'])(
+    'applies a host tier lookup to the original composer only (%s)',
+    async (change) => {
+      const setup = bindings('/fast');
+      const executorConfigRef = { current: setup.executorConfig };
+      const getTier = vi.fn(async () => {
+        if (change === 'draft') setup.localMessageRef.current = 'new draft';
+        if (change === 'session') setup.sessionIdRef.current = 'other';
+        if (change === 'model')
+          executorConfigRef.current = {
+            ...setup.executorConfig,
+            model_id: 'other',
+          };
+        return 'ultrafast';
+      });
+      const handler = callback('handleComposerCommand', {
+        ...setup,
+        BaseCodingAgent,
+        executorConfigRef,
+        agentsApi: { getCodexHostServiceTier: getTier },
+        modelSelectorConfig: {
+          providers: [],
+          models: [
+            { id: 'synthetic-model', service_tiers: [{ id: 'ultrafast' }] },
+          ],
+        },
+      });
+      expect(await handler('/fast')).toBe(true);
+      expect(getTier).toHaveBeenCalledExactlyOnceWith(
+        undefined,
+        setup.workspaceId,
+        setup.sessionId,
+        setup.hostId
+      );
+      expect(setup.ErrorDialog.show).not.toHaveBeenCalled();
+      if (change === 'unchanged') {
+        expect(setup.setExecutorOverrides).toHaveBeenCalledExactlyOnceWith({
+          ...setup.executorConfig,
+          service_tier: null,
+        });
+      } else {
+        expect(setup.setExecutorOverrides).not.toHaveBeenCalled();
+        expect(setup.setLocalMessage).not.toHaveBeenCalled();
+      }
+    }
+  );
 
   for (const action of ['handleSend', 'handleQueueMessage', 'handleSteer']) {
     it(`${action} renames the Vibe session without queueing or interrupting the agent`, async () => {
