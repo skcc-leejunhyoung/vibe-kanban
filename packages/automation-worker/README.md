@@ -342,7 +342,8 @@ miss would never be re-tried.
   its first visible status). A PR comment notification is filed under the
   project of the PR's tracked review issue, else the mapped project if the PR
   is linked there, else a project it is linked in, else the mapped project. The settings
-  editor offers a project per listed repository and owner. With
+  editor offers a project per listed repository and owner; saving it keeps
+  only entries for those rows. With
   `vk automation connectors upsert`, send the whole connector (from
   `vk automation status --json`) plus the map: an upsert replaces the config,
   and only PR activity cursors are carried over.
