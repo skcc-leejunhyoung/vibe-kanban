@@ -3042,6 +3042,23 @@ async function findGithubReviewIssue(connector, event, projectId, source) {
     const issue = await getGithubReviewIssue(connector, id, projects);
     if (issue) return issue;
   }
+  // A link elsewhere is this PR's review issue only if it carries its metadata.
+  const links = await vibeApi(
+    connector,
+    'GET',
+    `/v1/pull_request_issues?url=${encodeURIComponent(event.url)}`
+  );
+  for (const other of links?.pull_request_issues || []) {
+    if (seen.has(other.issue_id) || !kept.includes(other.project_id)) continue;
+    seen.add(other.issue_id);
+    const issue = await getGithubReviewIssue(connector, other.issue_id, kept);
+    const metadata = issue?.extension_metadata || {};
+    if (
+      String(metadata.github_repository || '').toLowerCase() === key.split('#')[0] &&
+      Number(metadata.github_pr_number) === Number(event.number)
+    )
+      return issue;
+  }
   return null;
 }
 
@@ -6555,7 +6572,13 @@ async function createVibePullRequestCommentNotification(connectorId, input) {
           `/v1/pull_request_issues?url=${encodeURIComponent(input.pullRequestUrl)}`
         ).then(
           (body) => body?.pull_request_issues || [],
-          () => []
+          async (error) => {
+            await log('warn', 'PR comment notification link lookup failed', {
+              connectorId: connector.id,
+              error: errorMessage(error),
+            });
+            return [];
+          }
         )
       : [];
     projectId = links.some((link) => link.project_id === mapped)

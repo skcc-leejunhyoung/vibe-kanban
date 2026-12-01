@@ -2020,6 +2020,22 @@ test("a new mapped PR does not adopt an unrelated issue linked to it in another 
   assert.equal(h.store.tags.has("work-issue"), false);
 });
 
+test("a link-adopted review issue survives mapping after the worker's records are lost", async () => {
+  const h = harness();
+  h.store.issues.set("TEST-2001", { project_id: h.target.config.projectId, extension_metadata: {} });
+  h.store.links.push({ url: pr.html_url, issue_id: "TEST-2001", project_id: h.target.config.projectId });
+  await h.poll();
+  assert.equal(h.store.issues.get("TEST-2001").extension_metadata.github_pr_number, 42);
+  h.github.config.reviewPrTargets = {};
+  h.github.config.reviewPrRuleReceipts = {};
+  delete h.target.config.reviewPrIssueMap;
+  delete h.target.config.issueMap;
+  h.github.config.reviewProjectMap = { "example/*": mappedProject };
+  const result = await h.poll();
+  assert.equal(result.open[0].issueId, "TEST-2001");
+  assert.equal(h.store.issues.size, 1);
+});
+
 test("a deleted tracked review issue is recreated in the mapped project", async () => {
   const h = harness();
   await h.poll();
