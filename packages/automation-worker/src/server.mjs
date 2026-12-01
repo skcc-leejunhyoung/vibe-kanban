@@ -2981,6 +2981,7 @@ async function reconcileGithubReviewTargets(source, pr) {
   };
 }
 
+// `projectId` may list several acceptable projects.
 async function getGithubReviewIssue(
   connector,
   issueId,
@@ -2999,25 +3000,46 @@ async function getGithubReviewIssue(
     if (error.status === 404) return null;
     throw error;
   }
-  return issue?.project_id === projectId ? issue : null;
+  return [].concat(projectId).includes(issue?.project_id) ? issue : null;
 }
 
-async function findGithubReviewIssue(connector, event, projectId) {
-  const link = await findPullRequestLinkByUrl(connector, event.url, projectId);
+// The PR's existing review issue. An id the worker recorded or derived is
+// adopted in any project this destination still uses (an issue never moves);
+// a PR link only adopts within the target `projectId`, so an unrelated issue
+// linked to the PR elsewhere is not taken over.
+async function findGithubReviewIssue(connector, event, projectId, source) {
   const key = githubIssueLinkKey({
     repository: event.repo,
     number: event.number,
   });
-  const ids = new Set([
-    link?.issue_id,
-    connector.config.reviewPrIssueMap?.[event.url],
-    Object.entries(connector.config.issueMap || {}).find(
-      ([sourceKey]) => sourceKey.toLowerCase() === key
-    )?.[1],
-    githubReviewIssueId(projectId, event.url),
-  ]);
-  for (const id of ids) {
-    const issue = await getGithubReviewIssue(connector, id, projectId);
+  const kept = [
+    ...new Set([
+      connector.config.projectId,
+      ...Object.values(githubReviewProjectMap(source?.config || {})),
+      projectId,
+    ]),
+  ];
+  const tracked = Object.values(source?.config.reviewPrTargets?.[key] || {})
+    .filter((entry) => entry.connectorId === connector.id)
+    .map((entry) => entry.issueId);
+  const link = await findPullRequestLinkByUrl(connector, event.url, projectId);
+  const candidates = [
+    ...tracked.map((id) => [id, kept]),
+    [link?.issue_id, projectId],
+    [connector.config.reviewPrIssueMap?.[event.url], kept],
+    [
+      Object.entries(connector.config.issueMap || {}).find(
+        ([sourceKey]) => sourceKey.toLowerCase() === key
+      )?.[1],
+      kept,
+    ],
+    ...kept.map((project) => [githubReviewIssueId(project, event.url), kept]),
+  ];
+  const seen = new Set();
+  for (const [id, projects] of candidates) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const issue = await getGithubReviewIssue(connector, id, projects);
     if (issue) return issue;
   }
   return null;
@@ -6524,14 +6546,17 @@ async function createVibePullRequestCommentNotification(connectorId, input) {
     : config.projectId;
   let projectId = tracked[0];
   if (!projectId) {
+    // The server accepts an unlinked project; a failed lookup only loses the
+    // notification's issue context.
     const links = repository
-      ? (
-          await vibeApi(
-            connector,
-            'GET',
-            `/v1/pull_request_issues?url=${encodeURIComponent(input.pullRequestUrl)}`
-          )
-        )?.pull_request_issues || []
+      ? await vibeApi(
+          connector,
+          'GET',
+          `/v1/pull_request_issues?url=${encodeURIComponent(input.pullRequestUrl)}`
+        ).then(
+          (body) => body?.pull_request_issues || [],
+          () => []
+        )
       : [];
     projectId = links.some((link) => link.project_id === mapped)
       ? mapped
@@ -6575,22 +6600,11 @@ async function createVibeIssue(connectorId, input, event, rule) {
     event.type === 'pr' && event.url
       ? githubReviewProjectFor(source, connector, event.repo)
       : null;
-  let reviewIssue = null;
-  if (reviewProjectId) {
-    // An existing issue keeps its project (tracked, else the destination's
-    // own, which pre-upgrade or unrecorded PRs use); else the mapping.
-    for (const projectId of new Set([
-      ...githubTrackedReviewProjects(source, connector, event.repo, event.number),
-      config.projectId,
-      reviewProjectId,
-    ])) {
-      reviewIssue = await findGithubReviewIssue(connector, event, projectId);
-      if (reviewIssue) {
-        reviewProjectId = projectId;
-        break;
-      }
-    }
-  }
+  // An existing review issue keeps its project; else the mapping applies.
+  const reviewIssue = reviewProjectId
+    ? await findGithubReviewIssue(connector, event, reviewProjectId, source)
+    : null;
+  if (reviewIssue) reviewProjectId = reviewIssue.project_id;
 
   // A GitHub issue linked from Vibe (create/existing mode) never enters the
   // poll's seen sets, so once the user is assigned it looks new. Links are

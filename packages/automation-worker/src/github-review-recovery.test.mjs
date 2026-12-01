@@ -1989,6 +1989,37 @@ test("a review issue recorded only outside reviewPrTargets stays in place after 
   assert.equal(h.store.issues.size, 1);
 });
 
+test("remapping keeps a PR's issue in a still-mapped project even without its tracking entry", async () => {
+  const h = harness();
+  h.github.config.reviewProjectMap = { "example/search": mappedProject };
+  await h.poll();
+  const id = githubReviewIssueId(mappedProject, pr.html_url);
+  assert.equal(h.store.issues.get(id).project_id, mappedProject);
+  // A stale settings save drops targets/receipts while the map moves the repo.
+  h.github.config.reviewPrTargets = {};
+  h.github.config.reviewPrRuleReceipts = {};
+  delete h.target.config.reviewPrIssueMap;
+  delete h.target.config.issueMap;
+  h.github.config.reviewProjectMap = { "example/search": landingProject, "example/*": mappedProject };
+  const result = await h.poll();
+  assert.equal(result.open[0].issueId, id);
+  assert.equal(h.store.issues.size, 1);
+});
+
+test("a new mapped PR does not adopt an unrelated issue linked to it in another project", async () => {
+  const h = harness();
+  h.github.config.reviewProjectMap = { "example/*": mappedProject };
+  // The user's own work issue in the default project links the PR.
+  h.store.issues.set("work-issue", { project_id: h.target.config.projectId, status_id: "in-progress", extension_metadata: {} });
+  h.store.links.push({ url: pr.html_url, issue_id: "work-issue", project_id: h.target.config.projectId });
+  const result = await h.poll();
+  const id = githubReviewIssueId(mappedProject, pr.html_url);
+  assert.equal(result.open[0].issueId, id);
+  assert.equal(h.store.issues.get(id).project_id, mappedProject);
+  assert.deepEqual(h.store.issues.get("work-issue").extension_metadata, {});
+  assert.equal(h.store.tags.has("work-issue"), false);
+});
+
 test("a deleted tracked review issue is recreated in the mapped project", async () => {
   const h = harness();
   await h.poll();
@@ -2010,17 +2041,27 @@ test("PR comment notifications use the tracked review issue's project, else the 
   h.github.config.reviewProjectMap = { "example/*": mappedProject };
   const sent = [];
   // example/search#44 is linked only in another project (e.g. an own work issue).
-  const linked = { [reviewEvent(44).url]: [{ project_id: defaultProject }] };
+  // #45 is linked in both: the mapped project wins. #46's lookup fails: mapped.
+  const linked = {
+    [reviewEvent(44).url]: [{ project_id: defaultProject }],
+    [reviewEvent(45).url]: [{ project_id: defaultProject }, { project_id: mappedProject }],
+  };
   h.context.vibeApi = async (_, method, endpoint, payload) => {
-    if (method === "GET")
-      return { pull_request_issues: linked[new URLSearchParams(endpoint.split("?")[1]).get("url")] || [] };
+    if (method === "GET") {
+      const url = new URLSearchParams(endpoint.split("?")[1]).get("url");
+      if (url === reviewEvent(46).url) throw new Error("Vibe 503");
+      return { pull_request_issues: linked[url] || [] };
+    }
     sent.push(payload.project_id);
   };
-  for (const url of [pr.html_url, reviewEvent(43).url, reviewEvent(44).url, "https://github.com/other/app/pull/3"])
+  for (const url of [pr.html_url, ...[43, 44, 45, 46].map((n) => reviewEvent(n).url), "https://github.com/other/app/pull/3"])
     await h.context.createVibePullRequestCommentNotification("vibe-default", {
       pullRequestUrl: url, pullRequestNumber: 1, actorName: "fixture-author",
     });
-  assert.deepEqual(sent, [h.target.config.projectId, mappedProject, defaultProject, h.target.config.projectId]);
+  assert.deepEqual(sent, [
+    h.target.config.projectId, mappedProject, defaultProject, mappedProject, mappedProject,
+    h.target.config.projectId,
+  ]);
 });
 
 test("reviewProjectMap rejects anything but owner/repo or owner/* to a project id", () => {
