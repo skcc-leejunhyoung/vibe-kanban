@@ -8,7 +8,7 @@ import { useAuth } from '@/shared/hooks/auth/useAuth';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 
 type ScratchState = {
-  scratch: Scratch | null;
+  scratch?: Scratch | null;
 };
 
 export interface UseScratchResult {
@@ -16,6 +16,7 @@ export interface UseScratchResult {
   isLoading: boolean;
   isConnected: boolean;
   error: string | null;
+  retry: () => void;
   updateScratch: (update: UpdateScratch) => Promise<void>;
   deleteScratch: () => Promise<void>;
 }
@@ -67,7 +68,7 @@ export const useScratch = (
     ? scratchApi.getStreamUrl(scratchType, id)
     : undefined;
 
-  const initialData = useCallback((): ScratchState => ({ scratch: null }), []);
+  const initialData = useCallback((): ScratchState => ({}), []);
 
   const isWorkspaceDraft = scratchType === ScratchType.DRAFT_WORKSPACE;
   const {
@@ -75,6 +76,7 @@ export const useScratch = (
     isConnected,
     isInitialized,
     error: streamError,
+    reconcile,
   } = useJsonPatchWsStream<ScratchState>(endpoint, serverEnabled, initialData, {
     targetHostId: hostId,
     reportInitialFailure: isWorkspaceDraft,
@@ -103,14 +105,15 @@ export const useScratch = (
       : null);
   const isLoading = !isInitialized && !error;
 
-  const serverResult: UseScratchResult = {
-    scratch,
-    isLoading,
-    isConnected,
-    error,
-    updateScratch,
-    deleteScratch,
-  };
-
-  return isRemote ? localResult : serverResult;
+  return isRemote
+    ? localResult
+    : {
+        retry: reconcile,
+        scratch: scratch ?? null,
+        isLoading,
+        isConnected,
+        error,
+        updateScratch,
+        deleteScratch,
+      };
 };

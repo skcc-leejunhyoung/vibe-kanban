@@ -4,7 +4,10 @@ use api_types::LoginStatus;
 use axum::{
     BoxError, Json, Router,
     body::Body,
-    extract::{Path, Query, State, ws::Message},
+    extract::{
+        Path, Query, State,
+        ws::{Message, close_code},
+    },
     http::{self, HeaderMap, StatusCode},
     response::{
         IntoResponse, Json as ResponseJson, Response, Sse,
@@ -995,7 +998,7 @@ pub async fn stream_executor_discovered_options_ws(
 pub async fn stream_executor_discovered_options_sse(
     State(deployment): State<DeploymentImpl>,
     Query(query): Query<ExecutorDiscoveredOptionsStreamQuery>,
-) -> impl IntoResponse {
+) -> Result<impl IntoResponse, StatusCode> {
     use futures_util::StreamExt;
 
     let event_stream: futures_util::stream::BoxStream<'static, Result<Event, BoxError>> =
@@ -1021,10 +1024,11 @@ pub async fn stream_executor_discovered_options_sse(
             }
             Err(e) => {
                 tracing::warn!("Failed to start discovered options SSE stream: {}", e);
-                futures_util::stream::empty().boxed()
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
             }
         };
-    Sse::new(event_stream).keep_alive(KeepAlive::default())
+    let finished = futures_util::stream::once(async { Ok(LogMsg::Finished.to_sse_event()) });
+    Ok(Sse::new(event_stream.chain(finished)).keep_alive(KeepAlive::default()))
 }
 
 async fn handle_executor_discovered_options_ws(
@@ -1076,13 +1080,18 @@ async fn handle_executor_discovered_options_ws(
         }
         Err(e) => {
             tracing::warn!("Failed to start discovered options stream: {}", e);
+            return socket
+                .send_close_and_wait(close_code::ERROR, "Discovery unavailable")
+                .await;
         }
     }
 
     socket
         .send(LogMsg::Finished.to_ws_message_unchecked())
         .await?;
-    socket.finish_normally().await
+    socket
+        .send_close_and_wait(close_code::NORMAL, "finished")
+        .await
 }
 
 #[cfg(test)]

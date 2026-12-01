@@ -75,6 +75,7 @@ function useExecutorDiscovery(
         // flips consumers to their loading state and flickers the UI.
         keepSnapshotForEndpoint: true,
         serverClosesOnFinished: true,
+        reportInitialFailure: true,
         ...(hostId !== undefined ? { targetHostId: hostId } : {}),
       }
     );

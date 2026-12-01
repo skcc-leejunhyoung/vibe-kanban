@@ -14,7 +14,7 @@ function buildStorageKey(
   return `${STORAGE_PREFIX}:${encodeURIComponent(userId)}:${scratchType}:${id}`;
 }
 
-function readFromStorage(key: string): Scratch | null {
+function readFromStorage(key: string, strict = false): Scratch | null {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
@@ -28,24 +28,9 @@ function readFromStorage(key: string): Scratch | null {
       return null;
     }
     return scratch;
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return null;
-  }
-}
-
-function writeToStorage(key: string, scratch: Scratch): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(scratch));
-  } catch {
-    // Quota exceeded or unavailable — silently drop the write
-  }
-}
-
-function removeFromStorage(key: string): void {
-  try {
-    localStorage.removeItem(key);
-  } catch {
-    // Ignore errors
   }
 }
 
@@ -161,24 +146,35 @@ export const useLocalStorageScratch = (
   const enabled = optionsEnabled && userId !== null;
   const storageKey = userId ? buildStorageKey(userId, scratchType, id) : '';
 
+  // Workspace creation must distinguish a failed storage read from a missing draft.
+  const workspaceDraft = scratchType === 'DRAFT_WORKSPACE';
+  const readImmediately = enabled && !workspaceDraft;
+  const [error, setError] = useState<string | null>(null);
   const [scratch, setScratch] = useState<Scratch | null>(() =>
-    enabled ? readFromStorage(storageKey) : null
+    readImmediately ? readFromStorage(storageKey) : null
   );
   const [loadedKey, setLoadedKey] = useState<string | null>(
-    enabled ? storageKey : null
+    readImmediately ? storageKey : null
   );
 
-  useEffect(() => {
+  const retry = useCallback(() => {
+    setError(null);
     if (!enabled) {
       setScratch(null);
       setLoadedKey(null);
       return;
     }
 
-    const stored = readFromStorage(storageKey);
-    setScratch(stored);
+    try {
+      setScratch(readFromStorage(storageKey, workspaceDraft));
+    } catch {
+      setScratch(null);
+      setError('Draft storage unavailable');
+    }
     setLoadedKey(storageKey);
-  }, [storageKey, enabled]);
+  }, [storageKey, enabled, workspaceDraft]);
+
+  useEffect(retry, [retry]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -198,28 +194,41 @@ export const useLocalStorageScratch = (
 
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [storageKey, enabled]);
+  }, [storageKey, enabled, workspaceDraft]);
 
   const updateScratch = useCallback(
     async (update: UpdateScratch) => {
-      const next = buildScratchEntry(id, update, readFromStorage(storageKey));
-      writeToStorage(storageKey, next);
+      const next = buildScratchEntry(
+        id,
+        update,
+        readFromStorage(storageKey, workspaceDraft)
+      );
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch (error) {
+        if (workspaceDraft) throw error;
+      }
       setScratch(next);
     },
-    [storageKey, id]
+    [storageKey, id, workspaceDraft]
   );
 
   const deleteScratch = useCallback(async () => {
-    removeFromStorage(storageKey);
+    try {
+      localStorage.removeItem(storageKey);
+    } catch (error) {
+      if (workspaceDraft) throw error;
+    }
     setScratch(null);
-  }, [storageKey]);
+  }, [storageKey, workspaceDraft]);
 
   return {
     scratch,
     isLoading: computeScratchIsLoading(optionsEnabled, loadedKey, storageKey),
     isConnected: true,
-    error: null,
+    error,
     updateScratch,
     deleteScratch,
+    retry,
   };
 };

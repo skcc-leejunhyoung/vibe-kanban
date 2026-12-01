@@ -36,6 +36,7 @@ vi.mock('@/shared/providers/HostIdProvider', () => ({
 }));
 
 class FakeWebSocket {
+  static readonly CONNECTING = 0;
   static readonly OPEN = 1;
   static instances: FakeWebSocket[] = [];
   readyState = 0;
@@ -194,6 +195,87 @@ describe('stream subscription identity', () => {
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
 
+  it('retries a direct draft closed cleanly before its snapshot and Ready', async () => {
+    const hook = await renderHook(() =>
+      useJsonPatchWsStream(
+        '/api/scratch/DRAFT_WORKSPACE/draft/stream/ws',
+        true,
+        initialData,
+        { reportInitialFailure: true }
+      )
+    );
+    await act(() => {
+      const ws = FakeWebSocket.instances[0];
+      ws.open();
+      ws.disconnect(1000, true);
+    });
+    expect(hook.result.error).toBe('Connection failed');
+    expect(hook.result.isInitialized).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    await act(() => {
+      const ws = FakeWebSocket.instances[1];
+      ws.open();
+      ws.message({
+        JsonPatch: [{ op: 'add', path: '/entries/-', value: 'restored' }],
+      });
+      ws.message({ Ready: true });
+    });
+    expect(hook.result.data?.entries).toEqual(['restored']);
+    expect(hook.result.error).toBeNull();
+  });
+
+  it.each([true, false])(
+    'only treats a discovery WebSocket close after Finished as terminal (Finished %s)',
+    async (explicitFinish) => {
+      await renderHook(() =>
+        useJsonPatchWsStream(
+          '/api/agents/discovered-options/ws',
+          true,
+          initialData,
+          { serverClosesOnFinished: true }
+        )
+      );
+      await act(() => {
+        const ws = FakeWebSocket.instances[0];
+        ws.open();
+        ws.message({ Ready: true });
+        if (explicitFinish) ws.message({ finished: true });
+        ws.disconnect(1000, true);
+      });
+      await act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('online'));
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(FakeWebSocket.instances).toHaveLength(explicitFinish ? 1 : 2);
+    }
+  );
+
+  it.each([1011, 1000])(
+    'surfaces a discovery start failure and retries (close %i)',
+    async (code) => {
+      const hook = await renderHook(() =>
+        useJsonPatchWsStream(
+          '/api/agents/discovered-options/ws',
+          true,
+          initialData,
+          { serverClosesOnFinished: true, reportInitialFailure: true }
+        )
+      );
+      await act(() => {
+        const ws = FakeWebSocket.instances[0];
+        ws.open();
+        if (code === 1000) ws.message({ finished: true });
+        ws.disconnect(code, true);
+      });
+      expect(hook.result.error).toBe('Connection failed');
+      expect(hook.result.isInitialized).toBe(false);
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(FakeWebSocket.instances).toHaveLength(2);
+    }
+  );
+
   it('aborts retired opens but retries a current connection that times out', async () => {
     const gate = Promise.withResolvers<void>();
     const signals: AbortSignal[] = [];
@@ -230,6 +312,34 @@ describe('stream subscription identity', () => {
     await act(() => vi.advanceTimersByTime(20_000));
     expect(FakeWebSocket.instances).toHaveLength(2);
   });
+
+  it.each(['open', 'failed', 'stalled'])(
+    'retires an in-flight native handshake without retrying: %s',
+    async (outcome) => {
+      let enabled = true;
+      const hook = await renderHook(() =>
+        useJsonPatchWsStream(
+          'ws://localhost/api/workspaces/streams/ws',
+          enabled,
+          initialData
+        )
+      );
+      const socket = FakeWebSocket.instances[0];
+      enabled = false;
+      await hook.rerender();
+      expect(socket.close).not.toHaveBeenCalled();
+      expect(socket.onmessage).toBeNull();
+      if (outcome === 'open') {
+        await act(() => socket.open());
+        expect(socket.close).toHaveBeenCalledWith(1000);
+      } else if (outcome === 'failed') {
+        await act(() => socket.disconnect());
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(socket.close).toHaveBeenCalledTimes(outcome === 'failed' ? 0 : 1);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    }
+  );
 
   it('keeps a socket for the same initializer reference', async () => {
     const hook = await renderHook(() =>

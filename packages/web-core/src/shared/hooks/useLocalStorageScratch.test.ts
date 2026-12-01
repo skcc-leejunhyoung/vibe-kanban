@@ -1,10 +1,13 @@
+import { act, createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { installDomlessReact } from '@/shared/lib/electric/electricTestKit';
 import { ScratchType } from 'shared/types';
 import {
   clearLegacyLocalStorageScratch,
   clearLocalStorageScratchForUser,
   computeScratchIsLoading,
   localStorageScratchUpdate,
+  useLocalStorageScratch,
 } from './useLocalStorageScratch';
 
 class MemoryStorage implements Storage {
@@ -77,6 +80,59 @@ describe('user-scoped local scratch storage', () => {
 
     expect(localStorage.length).toBe(1);
     expect(localStorage.key(0)).toContain('user-b');
+  });
+
+  it('retries a failed workspace draft read and propagates a rejected save', async () => {
+    const dom = installDomlessReact();
+    const update = {
+      payload: {
+        type: 'DRAFT_WORKSPACE' as const,
+        data: {
+          message: 'stored content',
+          repos: [],
+          attachments: [],
+          linked_issue: null,
+          executor_config: null,
+          working_branch: null,
+        },
+      },
+    };
+    expect(
+      localStorageScratchUpdate(
+        'user',
+        ScratchType.DRAFT_WORKSPACE,
+        'draft',
+        update
+      )
+    ).toBe(true);
+    let result!: ReturnType<typeof useLocalStorageScratch>;
+    function Probe() {
+      result = useLocalStorageScratch(
+        'user',
+        ScratchType.DRAFT_WORKSPACE,
+        'draft'
+      );
+      return null;
+    }
+    const read = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+      throw new Error('unavailable');
+    });
+    try {
+      await dom.render(createElement(Probe));
+      expect(result.error).toBeTruthy();
+      expect(result.scratch).toBeNull();
+      read.mockRestore();
+      await act(() => result.retry());
+      expect(result.error).toBeNull();
+      expect(result.scratch?.payload).toEqual(update.payload);
+      vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => {
+        throw new Error('quota');
+      });
+      await expect(result.updateScratch(update)).rejects.toThrow('quota');
+    } finally {
+      vi.restoreAllMocks();
+      await dom.unmount();
+    }
   });
 
   it('removes legacy unscoped scratch without deleting scoped drafts', () => {

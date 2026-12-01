@@ -1,5 +1,6 @@
 import { getCurrentHostId } from '@/shared/providers/HostIdProvider';
 import {
+  isExecutorDiscoveryStream,
   isWorkspaceDraftStream,
   openSseAsWebSocket,
   shouldUseSseStream,
@@ -148,7 +149,13 @@ const defaultTransport: LocalApiTransport = {
       const account = await import('@/shared/lib/accountHostTransport');
       const target = await account.resolveLocalAccountTarget(pathOrUrl);
       signal?.throwIfAborted();
-      if (target && isWorkspaceDraftStream(target.path)) {
+      // Legacy hosts finish discovery without a WebSocket close frame. Their
+      // finite SSE response delivers the same options and ends at HTTP EOF.
+      if (
+        target &&
+        (isWorkspaceDraftStream(target.path) ||
+          isExecutorDiscoveryStream(target.path))
+      ) {
         return openSseAsWebSocket(
           toSseUrl(target.path),
           (url, init) =>
@@ -193,6 +200,7 @@ export async function openLocalApiWebSocket(
   pathOrUrl: string,
   options: LocalApiWebSocketOptions = {}
 ): Promise<WebSocket> {
+  options.signal?.throwIfAborted();
   return transport.openWebSocket(
     resolveScopedPath(pathOrUrl, options),
     options

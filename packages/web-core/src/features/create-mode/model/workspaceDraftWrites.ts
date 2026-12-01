@@ -1,0 +1,35 @@
+import type { DraftWorkspaceData } from 'shared/types';
+
+// A reopened form waits for the previous form's last PUT or DELETE before it
+// subscribes. Writes for different users, hosts and drafts stay independent.
+const pending = new Map<string, Promise<void>>();
+const unsaved = new Map<string, DraftWorkspaceData>();
+
+export function pendingDraftWrite(key: string) {
+  return pending.get(key);
+}
+
+export function unsavedDraft(key: string) {
+  return unsaved.get(key);
+}
+
+export function writeWorkspaceDraft(
+  key: string,
+  data: DraftWorkspaceData | null,
+  write: () => Promise<void>
+): Promise<void> {
+  const previous = pending.get(key);
+  const result = (previous ?? Promise.resolve()).catch(() => {}).then(write);
+  pending.set(key, result);
+  void result.then(
+    () => {
+      unsaved.delete(key);
+      if (pending.get(key) === result) pending.delete(key);
+    },
+    () => {
+      if (data) unsaved.set(key, data);
+      if (pending.get(key) === result) pending.delete(key);
+    }
+  );
+  return result;
+}

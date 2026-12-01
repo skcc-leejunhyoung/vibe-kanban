@@ -154,6 +154,12 @@ export function isWorkspaceDraftStream(path: string): boolean {
   );
 }
 
+export function isExecutorDiscoveryStream(path: string): boolean {
+  return /\/api\/(?:host\/[^/]+\/)?agents\/discovered-options\/(?:ws|sse)$/.test(
+    path.split('?', 1)[0]
+  );
+}
+
 /**
  * Open an SSE stream and expose it through the WebSocket-shaped `SseSocketLike`
  * surface. Backed by fetch + ReadableStream (not EventSource) so the consumer
@@ -250,6 +256,7 @@ export function openSseAsWebSocket(
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const parser = new SseParser();
+    let finishDiscoveryAtEof = false;
 
     try {
       for (;;) {
@@ -257,6 +264,9 @@ export function openSseAsWebSocket(
         if (closed) return;
         if (done) break;
         for (const ev of parser.feed(decoder.decode(value, { stream: true }))) {
+          if (ev.event === 'ready')
+            finishDiscoveryAtEof = isExecutorDiscoveryStream(url);
+          if (ev.event === 'finished') finishDiscoveryAtEof = false;
           const payload = sseEventToWsPayload(ev.event, ev.data);
           if (payload !== null) fireMessage(payload);
         }
@@ -270,6 +280,8 @@ export function openSseAsWebSocket(
     }
 
     if (closed) return;
+    // Older discovery endpoints signal successful completion by HTTP EOF after Ready.
+    if (finishDiscoveryAtEof) fireMessage('{"finished":true}');
     // Finite streams may end at EOF. An active draft needs a fresh snapshot.
     socket.readyState = CLOSED;
     fireClose(

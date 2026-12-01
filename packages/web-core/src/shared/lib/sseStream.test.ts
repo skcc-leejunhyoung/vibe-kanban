@@ -190,6 +190,32 @@ describe('openSseAsWebSocket', () => {
     );
   });
 
+  it.each([
+    { events: [], messages: [] },
+    { events: ['ready'], messages: ['{"Ready":true}', '{"finished":true}'] },
+    {
+      events: ['ready', 'finished'],
+      messages: ['{"Ready":true}', '{"finished":true}'],
+    },
+  ])(
+    'recognizes discovery completion at EOF for $events',
+    async ({ events, messages }) => {
+      const socket = openSseAsWebSocket(
+        '/api/host/example/agents/discovered-options/sse?executor=CODEX',
+        async () =>
+          new Response(
+            bodyOf(events.map((name) => `event: ${name}\ndata: \n\n`))
+          )
+      );
+      const received: string[] = [];
+      socket.onmessage = (event) => received.push(event.data);
+      await new Promise<void>((resolve) => {
+        socket.onclose = () => resolve();
+      });
+      expect(received).toEqual(messages);
+    }
+  );
+
   it.each([{ chunks: [] }, { chunks: ['event: ready\ndata: true\n\n'] }])(
     'reports EOF on a persistent workspace draft for $chunks',
     async ({ chunks }) => {

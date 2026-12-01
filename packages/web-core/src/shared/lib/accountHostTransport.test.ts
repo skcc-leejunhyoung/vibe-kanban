@@ -101,34 +101,60 @@ describe('account transport', () => {
     expect(invalidate).toHaveBeenCalledOnce();
     expect(mocks.send).toHaveBeenCalledOnce();
   });
-  it('reads an account workspace draft by signed SSE even on a plain HTTP page', async () => {
-    const { openLocalApiStream } = await import('./localApiTransport');
-    vi.stubGlobal('location', { protocol: 'http:' });
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
-          new Response(JSON.stringify({ data: { host_id: 'self' } }))
-        )
-    );
-    mocks.send.mockResolvedValue(new Response('event: ready\ndata: true\n\n'));
-    const socket = await openLocalApiStream(
+  it.each([
+    [
       '/api/scratch/DRAFT_WORKSPACE/example/stream/ws',
-      {
+      '/api/scratch/DRAFT_WORKSPACE/example/stream/sse',
+    ],
+    [
+      '/api/agents/discovered-options/ws?executor=CODEX',
+      '/api/agents/discovered-options/sse?executor=CODEX',
+    ],
+  ])(
+    'reads %s by signed SSE even on a plain HTTP page',
+    async (path, ssePath) => {
+      const { openLocalApiStream } = await import('./localApiTransport');
+      vi.stubGlobal('location', { protocol: 'http:' });
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValue(
+            new Response(JSON.stringify({ data: { host_id: 'self' } }))
+          )
+      );
+      mocks.send.mockResolvedValue(
+        new Response('event: ready\ndata: true\n\n')
+      );
+      const socket = await openLocalApiStream(path, {
         hostScope: 'explicit',
         hostId: 'other',
-      }
+      });
+      await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+      expect(mocks.resolve).toHaveBeenCalledWith('other');
+      expect(mocks.send.mock.calls[0][1]).toMatchObject({
+        method: 'GET',
+        normalizedPath: ssePath,
+        requestInit: { headers: { Accept: 'text/event-stream' } },
+      });
+      socket.close();
+    }
+  );
+  it('rejects an already cancelled direct read or bidirectional socket before opening it', async () => {
+    const { openLocalApiStream, openLocalApiWebSocket } = await import(
+      './localApiTransport'
     );
-    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
-    expect(mocks.resolve).toHaveBeenCalledWith('other');
-    expect(mocks.send.mock.calls[0][1]).toMatchObject({
-      method: 'GET',
-      normalizedPath: '/api/scratch/DRAFT_WORKSPACE/example/stream/sse',
-      requestInit: { headers: { Accept: 'text/event-stream' } },
-    });
-    socket.close();
+    const native = vi.fn();
+    vi.stubGlobal('WebSocket', native);
+    const options = { signal: AbortSignal.abort(), hostScope: 'none' as const };
+    for (const open of [openLocalApiStream, openLocalApiWebSocket]) {
+      await expect(open('/api/example/ws', options)).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+    }
+    expect(native).not.toHaveBeenCalled();
   });
+
   it('keeps the local self alias independent of central availability and uses direct account transport for another host', async () => {
     vi.stubGlobal(
       'fetch',

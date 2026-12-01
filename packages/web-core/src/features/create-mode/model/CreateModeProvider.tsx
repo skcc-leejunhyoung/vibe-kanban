@@ -1,8 +1,10 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import type { CreateModeInitialState } from '@/shared/types/createMode';
 import { useCreateModeState } from '@/features/create-mode/model/useCreateModeState';
 import { useHostId } from '@/shared/providers/HostIdProvider';
-import { useUserSystem } from '@/shared/hooks/useUserSystem';
+import { useAppRuntime } from '@/shared/hooks/useAppRuntime';
+import { defaultWorkspaceDraftId } from '@/shared/lib/workspaceCreateState';
+import { useAuth } from '@/shared/hooks/auth/useAuth';
 import {
   CreateModeContext,
   type CreateModeContextValue,
@@ -16,19 +18,16 @@ interface CreateModeProviderProps {
 
 export function CreateModeProvider(props: CreateModeProviderProps) {
   const hostId = useHostId();
-  const { profiles, configError, reloadSystem } = useUserSystem();
-  const [attempt, setAttempt] = useState(0);
-  const retryInitialization = useCallback(() => {
-    if (!profiles || configError) void reloadSystem();
-    setAttempt((n) => n + 1);
-  }, [configError, profiles, reloadSystem]);
-
-  // Each attempt owns its reads, bootstrap and debounced writes.
+  const { userId } = useAuth();
+  const runtime = useAppRuntime();
+  const draftId = props.draftId ?? defaultWorkspaceDraftId(runtime, hostId);
+  const draftKey = JSON.stringify([userId, hostId, draftId]);
   return (
     <CreateModeAttempt
-      key={JSON.stringify([hostId, props.draftId, attempt])}
+      key={draftKey}
       {...props}
-      retryInitialization={retryInitialization}
+      draftId={draftId}
+      draftKey={draftKey}
     />
   );
 }
@@ -37,9 +36,10 @@ function CreateModeAttempt({
   children,
   initialState,
   draftId,
-  retryInitialization,
-}: CreateModeProviderProps & { retryInitialization: () => void }) {
-  const state = useCreateModeState({ initialState, draftId });
+  draftKey,
+}: CreateModeProviderProps & { draftKey: string; draftId: string }) {
+  const state = useCreateModeState({ initialState, draftId, draftKey });
+  const { retryInitialization } = state;
 
   const value = useMemo<CreateModeContextValue>(
     () => ({

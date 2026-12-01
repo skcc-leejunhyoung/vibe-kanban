@@ -35,6 +35,34 @@ type WsMsg = WsJsonPatchMsg | WsReadyMsg | WsFinishedMsg | WsHeartbeatMsg;
 // standalone PWAs that are suspended/resumed can leave a WebSocket that never
 // fires open/error/close; without this the loading spinner is indefinite.
 const CONNECT_TIMEOUT_MS = 10_000;
+
+// WebSocket has no handshake abort. Once a native upgrade is in flight,
+// closing during CONNECTING produces a protocol failure in WebKit. Retire the
+// subscription immediately and close the transport as soon as it can exchange
+// close frames. The same connect deadline bounds an unresponsive peer.
+function retireStreamSocket(socket: WebSocket) {
+  if (
+    socket.readyState !== WebSocket.CONNECTING ||
+    !/^wss?:/.test(socket.url)
+  ) {
+    socket.close(1000);
+    return;
+  }
+  const close = () => {
+    clearTimeout(deadline);
+    socket.onopen = null;
+    socket.onclose = null;
+    socket.close(1000);
+  };
+  const deadline = setTimeout(close, CONNECT_TIMEOUT_MS);
+  socket.onopen = close;
+  socket.onclose = () => {
+    clearTimeout(deadline);
+    socket.onopen = null;
+    socket.onclose = null;
+  };
+}
+
 // rAF may stop after a tab becomes hidden, including an already queued frame.
 const PATCH_FLUSH_TIMEOUT_MS = 100;
 
@@ -164,6 +192,8 @@ export const useJsonPatchWsStream = <T extends object>(
       window.clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
     }
+    setIsInitialized(false);
+    setError(null);
     setRetryNonce((n) => n + 1);
   }, [enabled, endpoint]);
 
@@ -255,6 +285,7 @@ export const useJsonPatchWsStream = <T extends object>(
     const connectionGeneration =
       connectionHealthRef.current.startConnection(streamKey);
 
+    const persistentDraft = isWorkspaceDraftStream(endpoint);
     let isReady = false;
     const recordConnectionFailure = () => {
       if (
@@ -277,7 +308,7 @@ export const useJsonPatchWsStream = <T extends object>(
           await Promise.resolve();
           signal.throwIfAborted();
           const started = performance.now();
-          const route = isWorkspaceDraftStream(endpoint)
+          const route = persistentDraft
             ? 'workspace-draft'
             : serverClosesOnFinished
               ? 'executor-options'
@@ -295,7 +326,7 @@ export const useJsonPatchWsStream = <T extends object>(
           );
 
           if (signal.aborted) {
-            ws.close(1000);
+            retireStreamSocket(ws);
             return;
           }
 
@@ -490,6 +521,8 @@ export const useJsonPatchWsStream = <T extends object>(
               // Handle finished messages ({finished: true})
               // Treat finished as terminal - do NOT reconnect
               if ('finished' in msg && msg.finished) {
+                // Older hosts can send only Finished when discovery fails to start.
+                if (serverClosesOnFinished && !isReady) return;
                 flushPending?.();
                 finishedRef.current = true;
                 clearConnectWatchdog();
@@ -520,16 +553,14 @@ export const useJsonPatchWsStream = <T extends object>(
             setIsConnected(false);
             wsRef.current = null;
 
-            // Do not reconnect if we received a finished message or clean close
+            if (signal.aborted || finishedRef.current) return;
             if (
-              signal.aborted ||
-              finishedRef.current ||
-              (evt?.code === 1000 && evt?.wasClean)
-            ) {
+              !persistentDraft &&
+              !serverClosesOnFinished &&
+              evt?.code === 1000 &&
+              evt.wasClean
+            )
               return;
-            }
-
-            // Otherwise, reconnect on unexpected/error closures
             recordConnectionFailure();
           };
 
@@ -603,7 +634,7 @@ export const useJsonPatchWsStream = <T extends object>(
         ws.onerror = null;
         ws.onclose = null;
 
-        ws.close(1000);
+        retireStreamSocket(ws);
         wsRef.current = null;
       }
       if (retryTimerRef.current) {

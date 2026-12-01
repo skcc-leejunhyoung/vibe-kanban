@@ -29,8 +29,11 @@ import { resolveCreateModeBootstrap } from '@/features/create-mode/model/createM
 import { useWorkspaceCreateDefaults } from '@/shared/hooks/useWorkspaceCreateDefaults';
 import { getValidProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
 import { useHostId } from '@/shared/providers/HostIdProvider';
-import { useAppRuntime } from '@/shared/hooks/useAppRuntime';
-import { defaultWorkspaceDraftId } from '@/shared/lib/workspaceCreateState';
+import {
+  pendingDraftWrite,
+  unsavedDraft,
+  writeWorkspaceDraft,
+} from './workspaceDraftWrites';
 import type {
   CreateModeInitialState,
   LinkedIssue,
@@ -76,6 +79,7 @@ type DraftAction =
       data: Partial<Omit<DraftState, 'phase' | 'error'>>;
     }
   | { type: 'INIT_ERROR'; error: string }
+  | { type: 'RETRY' }
   | { type: 'SET_PROJECT'; projectId: string | null }
   | {
       type: 'ADD_REPO';
@@ -118,6 +122,8 @@ const draftInitialState: DraftState = {
   workingBranch: AUTO_WORKING_BRANCH,
 };
 
+const clearedDraftState: DraftState = { ...draftInitialState, phase: 'ready' };
+
 function draftReducer(state: DraftState, action: DraftAction): DraftState {
   switch (action.type) {
     case 'INIT_COMPLETE':
@@ -127,6 +133,9 @@ function draftReducer(state: DraftState, action: DraftAction): DraftState {
         error: null,
         ...action.data,
       };
+
+    case 'RETRY':
+      return draftInitialState;
 
     case 'INIT_ERROR':
       return {
@@ -186,7 +195,7 @@ function draftReducer(state: DraftState, action: DraftAction): DraftState {
       return { ...state, repos: [] };
 
     case 'CLEAR':
-      return { ...draftInitialState, phase: 'ready' };
+      return clearedDraftState;
 
     case 'CLEAR_LINKED_ISSUE':
       return { ...state, linkedIssue: null };
@@ -253,11 +262,13 @@ function getLatestWorkspaceIdForRemoteProject({
 // ============================================================================
 
 interface UseCreateModeStateParams {
+  draftKey: string;
   initialState?: CreateModeInitialState | null;
-  draftId?: string | null;
+  draftId: string;
 }
 
 interface UseCreateModeStateResult {
+  retryInitialization: () => void;
   repos: Repo[];
   targetBranches: Record<string, string | null>;
   targetBranchModes: Record<string, TargetBranchMode>;
@@ -289,17 +300,31 @@ interface UseCreateModeStateResult {
 export function useCreateModeState({
   initialState,
   draftId,
+  draftKey,
 }: UseCreateModeStateParams): UseCreateModeStateResult {
   const {
     profiles,
     config,
     configError,
     configRefreshing,
+    reloadSystem,
     loading: systemLoading,
   } = useUserSystem();
   const hostId = useHostId();
-  const runtime = useAppRuntime();
-  const scratchId = draftId ?? defaultWorkspaceDraftId(runtime, hostId);
+
+  const [canRead, setCanRead] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const enable = () => {
+      if (active) setCanRead(true);
+    };
+    const pending = pendingDraftWrite(draftKey);
+    if (pending) void pending.then(enable, enable);
+    else enable();
+    return () => {
+      active = false;
+    };
+  }, [draftKey]);
 
   const {
     scratch,
@@ -307,7 +332,8 @@ export function useCreateModeState({
     deleteScratch,
     isLoading: scratchLoading,
     error: scratchError,
-  } = useScratch(ScratchType.DRAFT_WORKSPACE, scratchId);
+    retry: retryScratch,
+  } = useScratch(ScratchType.DRAFT_WORKSPACE, draftId, { enabled: canRead });
 
   const [state, dispatch] = useReducer(draftReducer, draftInitialState);
 
@@ -315,7 +341,14 @@ export function useCreateModeState({
   const seedStateRef = useRef<CreateModeInitialState | null>(
     initialState ?? null
   );
-  const hasInitialized = useRef(false);
+  const initialization = useRef<symbol | null>(null);
+  const retryInitialization = useCallback(() => {
+    if (state.phase === 'ready') return;
+    initialization.current = null;
+    retryScratch();
+    if (!profiles || configError) void reloadSystem();
+    dispatch({ type: 'RETRY' });
+  }, [state.phase, retryScratch, profiles, configError, reloadSystem]);
 
   // Profile validator
   const isValidProfile = useCallback(
@@ -333,21 +366,23 @@ export function useCreateModeState({
   // Single initialization effect
   // ============================================================================
   useEffect(() => {
-    if (hasInitialized.current) return;
+    if (!canRead || initialization.current) return;
     if (scratchLoading || scratchError || configError) return;
     if (systemLoading) return;
     if (!profiles) return;
 
-    hasInitialized.current = true;
+    const attempt = Symbol();
+    initialization.current = attempt;
     const seedState = seedStateRef.current;
     const scratchData: DraftWorkspaceData | undefined =
       scratch?.payload?.type === 'DRAFT_WORKSPACE'
         ? scratch.payload.data
         : undefined;
 
+    const unsaved = unsavedDraft(draftKey);
     void resolveCreateModeBootstrap({
-      seedState,
-      scratchData,
+      seedState: unsaved ? null : seedState,
+      scratchData: unsaved ?? scratchData,
       defaultExecutorConfig: config?.executor_profile
         ? {
             executor: config.executor_profile.executor,
@@ -358,9 +393,11 @@ export function useCreateModeState({
       hostId,
     })
       .then(({ data }) => {
-        dispatch({ type: 'INIT_COMPLETE', data });
+        if (initialization.current === attempt)
+          dispatch({ type: 'INIT_COMPLETE', data });
       })
       .catch((e) => {
+        if (initialization.current !== attempt) return;
         console.error('[useCreateModeState] Initialization failed:', e);
         dispatch({
           type: 'INIT_ERROR',
@@ -368,6 +405,9 @@ export function useCreateModeState({
         });
       });
   }, [
+    canRead,
+    state.phase,
+    draftKey,
     scratchLoading,
     scratchError,
     configError,
@@ -577,20 +617,31 @@ export function useCreateModeState({
   // ============================================================================
   // Persistence to scratch (debounced)
   // ============================================================================
-  const { debounced: debouncedSave } = useDebouncedCallback(
+  const clearing = useRef(false);
+  const hasWritten = useRef(false);
+  const { debounced: debouncedSave, flush: flushSave } = useDebouncedCallback(
     async (data: DraftWorkspaceData) => {
       const isEmpty =
         !data.message.trim() &&
         data.repos.length === 0 &&
         !data.executor_config &&
+        !data.linked_issue &&
+        (!data.working_branch || data.working_branch.mode === 'auto') &&
         data.attachments.length === 0;
 
-      if (isEmpty && !scratch) return;
+      if (
+        clearing.current ||
+        (isEmpty && !scratch && !hasWritten.current && !unsavedDraft(draftKey))
+      )
+        return;
+      hasWritten.current = true;
 
       try {
-        await updateScratch({
-          payload: { type: 'DRAFT_WORKSPACE', data },
-        });
+        await writeWorkspaceDraft(draftKey, data, () =>
+          updateScratch({
+            payload: { type: 'DRAFT_WORKSPACE', data },
+          })
+        );
       } catch (e) {
         console.error('[useCreateModeState] Failed to save:', e);
       }
@@ -599,7 +650,20 @@ export function useCreateModeState({
   );
 
   useEffect(() => {
-    if (state.phase !== 'ready') return;
+    window.addEventListener('pagehide', flushSave);
+    return () => {
+      window.removeEventListener('pagehide', flushSave);
+      flushSave();
+    };
+  }, [flushSave]);
+
+  useEffect(() => {
+    if (
+      state.phase !== 'ready' ||
+      state === clearedDraftState ||
+      clearing.current
+    )
+      return;
 
     debouncedSave({
       message: state.message,
@@ -624,16 +688,7 @@ export function useCreateModeState({
       attachments: state.attachments,
       working_branch: state.workingBranch,
     });
-  }, [
-    state.phase,
-    state.message,
-    state.repos,
-    state.linkedIssue,
-    state.executorConfig,
-    state.attachments,
-    state.workingBranch,
-    debouncedSave,
-  ]);
+  }, [state, debouncedSave]);
 
   // ============================================================================
   // Resolve linked issue details from Electric (when simpleId/title are missing)
@@ -729,12 +784,17 @@ export function useCreateModeState({
 
   const clearDraft = useCallback(async () => {
     try {
-      await deleteScratch();
+      flushSave();
+      clearing.current = true;
+      await writeWorkspaceDraft(draftKey, null, deleteScratch);
+      hasWritten.current = false;
       dispatch({ type: 'CLEAR' });
     } catch (e) {
       console.error('[useCreateModeState] Failed to clear:', e);
+    } finally {
+      clearing.current = false;
     }
-  }, [deleteScratch]);
+  }, [flushSave, draftKey, deleteScratch]);
 
   const clearLinkedIssue = useCallback(() => {
     dispatch({ type: 'CLEAR_LINKED_ISSUE' });
@@ -765,6 +825,7 @@ export function useCreateModeState({
     hasResolvedInitialRepoDefaults,
     preferredExecutorConfig,
     message: state.message,
+    retryInitialization,
     initializationError:
       state.phase === 'ready'
         ? null
