@@ -2021,6 +2021,7 @@ async function reconcileRoutineAutopilot(input) {
     if (report.counts)
       log('info', verifyingAudit ? 'autopilot audit verification GitHub reads' : 'autopilot reconciliation GitHub reads', {
         prs: report.counts.prs,
+        unresolvedDispatches: report.unresolvedDispatchCount,
         ...report.githubReads,
       });
     if (report.changed && report.changes) {

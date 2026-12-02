@@ -1080,6 +1080,48 @@ test('board work for a PR that left the board does not block a quiet baseline', 
   );
 });
 
+test('unresolved dispatches let known PRs be read and cached without acknowledging an incomplete scope', async () => {
+  const h = fixture();
+  h.discovered = [];
+  h.state = 'merged';
+  h.scope = { ...scope, unresolvedDispatchCount: 3 };
+  const pending = { fingerprint: 'a'.repeat(64), at: '2002-03-04T00:00:00Z', index: {} };
+  const baseline = { fingerprint: 'b'.repeat(64) };
+  const boardPending = { 'synthetic/widgets#7': { key: 'synthetic/widgets#7' } };
+  const record = { baseline, pending, boardPending };
+  const options = {
+    scope: { ...h.scope, acknowledgedFingerprint: pending.fingerprint },
+    record,
+    collect: (terminalReviews) => {
+      h.terminalReviews = terminalReviews;
+      return h.collect();
+    },
+    acknowledgedAt: pending.at,
+    now: () => Date.parse('2002-03-04T00:01:00Z'),
+  };
+  let writes = 0;
+  options.persist = async () => { writes++; };
+  const report = await reconcileAutopilot(options);
+  assert.equal(report.status, 'incomplete');
+  assert.equal(report.unresolvedDispatchCount, 3);
+  assert.deepEqual(report.checkedTracked, scope.tracked);
+  assert.equal(report.fingerprint, undefined);
+  assert.equal(record.pending, pending);
+  assert.equal(record.baseline, baseline);
+  assert.equal(record.boardPending, boardPending);
+  assert.ok(Object.keys(record.terminalReviews).length);
+  assert.equal(writes, 1);
+  assert.equal((await reconcileAutopilot({
+    ...options, scope: { ...h.scope, verifyAuditFingerprint: pending.fingerprint },
+  })).status, 'incomplete');
+  assert.equal(writes, 1);
+  h.scope = scope;
+  h.reads.length = 0;
+  assert.equal((await reconcileAutopilot({ ...options, scope })).status, 'ok');
+  assert.notEqual(record.pending, pending);
+  assert.ok(!h.reads.includes('/repos/synthetic/widgets/pulls/7'));
+});
+
 test('board work is isolated only if the other reconciliation facts are unchanged', async () => {
   const pending = {
     key: 'synthetic/widgets#7',

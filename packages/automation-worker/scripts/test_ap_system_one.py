@@ -17,6 +17,68 @@ adapter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adapter)
 
 
+class DispatchTrackingTests(unittest.TestCase):
+    def test_new_send_and_resource_wait_store_repository_in_the_original_write(self):
+        session = '20000000-0000-4000-8000-000000000001'
+        repo = 'synthetic/widgets'
+        head = 'a' * 40
+        message = 'synthetic review'
+        digest = hashlib.sha256(message.encode()).hexdigest()
+        key = hashlib.sha256(f'machine:{session}:{digest}'.encode()).hexdigest()
+        related = {'host': 'machine', 'session': session, 'pr': '27', 'head': head, 'prompt_sha': digest}
+        saves = []
+        sends = []
+        status = 'sending'
+        review = {}
+        ap = {'AP': 'state', 'DISPATCH': 'dispatch', 'SCHED': 'schedule',
+              'load': lambda _, default: {'reviews': review}, 'autopilot': lambda: {'session': 'autopilot'}}
+
+        def write_dispatch(status):
+            ap['save']('dispatch', {'requests': {
+                key: {**related, 'status': status},
+                'unrelated': {**related, 'status': status},
+            }})
+
+        def guarded_send(*args, **kwargs):
+            sends.append(args)
+            if kwargs['dry']:
+                return {'ok': True}
+            if status == 'resource_wait':
+                return {'ok': False, 'error': 'resource_wait'}
+            write_dispatch(status)
+            return {'ok': True}
+
+        def cmd_send(args):
+            result = ap['guarded_send'](session, message, 'machine', pr=args.pr, head=head,
+                                       manual=args.manual, dry=args.dry_run)
+            if result.get('error') == 'resource_wait':
+                write_dispatch('resource_wait')
+            return result
+
+        save = lambda path, value: saves.append(value['requests'])
+        ap.update(cmd_send=cmd_send, guarded_send=guarded_send, save=save)
+        adapter.install_dispatch_tracking(ap, {})
+        args = SimpleNamespace(pr='27', manual='synthetic reason', repo=repo, dry_run=False)
+        self.assertTrue(ap['cmd_send'](args)['ok'])
+        self.assertEqual(saves[-1][key]['repo'], repo)
+        self.assertNotIn('repo', saves[-1]['unrelated'])
+        status = 'resource_wait'
+        ap['cmd_send'](args)
+        self.assertEqual(saves[-1][key]['repo'], repo)
+        args.manual = None
+        self.assertIn('저장소', ap['cmd_send'](args)['error'])
+        self.assertEqual(len(sends), 2)
+        review[f'{repo}#27'] = {'session_id': session}
+        status = 'sending'
+        self.assertTrue(ap['cmd_send'](args)['ok'])
+        self.assertEqual(saves[-1][key]['repo'], repo)
+        args.dry_run = True
+        self.assertTrue(ap['cmd_send'](args)['ok'])
+        self.assertEqual(len(saves), 3)
+        self.assertIs(ap['guarded_send'], guarded_send)
+        self.assertIs(ap['save'], save)
+
+
 class AutopilotExecutorTests(unittest.TestCase):
     def setUp(self):
         self.usage = {'claude': 'over', 'codex': 'over'}
@@ -149,7 +211,7 @@ class PeriodicTests(unittest.TestCase):
 
     def test_dispatch_check_counter_alone_keeps_the_registry_version(self):
         _, _, values = self.fixture()
-        row = {'pr': 17, 'status': 'uncertain', 'reconcile_checks': 1}
+        row = {'pr': 17, 'repo': 'synthetic/widgets', 'status': 'uncertain', 'reconcile_checks': 1}
         values['dispatch']['requests']['synthetic-review'] = row
         before = adapter.registry(self.ap, self.config)
         row['reconcile_checks'] += 1
@@ -754,7 +816,7 @@ class PeriodicTests(unittest.TestCase):
             'automatic': {'pr': 17, 'auto_repo': 'Synthetic/Gadgets'},
             'explicit_repo': {'pr': 18, 'repo': 'Synthetic/Gadgets', 'auto_repo': 'synthetic/widgets'},
             'explicit_repository': {'pr': 19, 'repository': 'Synthetic/Gadgets', 'auto_repo': 'synthetic/widgets'},
-            'legacy': {'pr': 20},
+            'local': {'pr': 20, 'repo': 'synthetic/widgets'},
         })
 
         self.assertEqual(gate(['periodic due'])[1]['status'], 'handled')
@@ -770,7 +832,7 @@ class PeriodicTests(unittest.TestCase):
         })
 
     def test_dispatch_repository_recovery_uses_the_same_session_and_pr(self):
-        gate, calls, values = self.fixture()
+        gate, calls, values = self.fixture(prompt=True)
         session = '20000000-0000-4000-8000-000000000001'
         other_session = '20000000-0000-4000-8000-000000000002'
         self.config.update(readRepositories=['synthetic/gadgets'],
@@ -788,17 +850,47 @@ class PeriodicTests(unittest.TestCase):
             'synthetic/gadgets#20': {'session_id': other_session},
         }
         values[os.path.join(self.folder, 'pr-reviews.json')] = {'reviews': reviews}
-        self.assertEqual(gate(['periodic due'])[1]['status'], 'handled')
+        self.assertEqual(gate(['periodic due'])[1]['system_one_fallback'], 'dispatch_identity_unresolved')
         request, = [body for name, body in calls if name == 'request']
         self.assertEqual(set(request['registryIndex']['byPr']), {
-            'synthetic/gadgets#17', 'synthetic/widgets#17', 'synthetic/widgets#19',
+            'synthetic/gadgets#17', 'synthetic/widgets#19',
         })
         self.assertEqual({(row['repository'], row['number']) for row in request['tracked']}, {
-            ('synthetic/gadgets', 17), ('synthetic/widgets', 17), ('synthetic/widgets', 19),
+            ('synthetic/gadgets', 17), ('synthetic/widgets', 19),
         })
+        self.assertEqual(request['unresolvedDispatchCount'], 1)
+        self.assertEqual(request['watchSessions'], [session, other_session])
+        self.assertFalse(any(name == 'checkpoint' for name, _ in calls))
+        self.assertTrue(any(name == 'prompt' and '1건' in value for name, value in calls))
+        with self.assertRaisesRegex(ValueError, '저장소 미확정'):
+            adapter.write_checkpoint(self.ap, self.config, 'synthetic', {}, None)
         self.assertNotIn('repo', original)
         reviews['synthetic/widgets#17'] = {'session_id': session}
-        self.assertEqual(gate(['periodic due'])[1]['system_one_fallback'], 'reconciliation_unavailable')
+        result = gate(['periodic due'])[1]
+        self.assertEqual(result['system_one_fallback'], 'dispatch_identity_unresolved')
+        self.assertEqual(result['unresolved_dispatches'], 2)
+
+    def test_checkpoint_head_and_corroborated_legacy_key_recover_dispatch_repository(self):
+        _, _, values = self.fixture()
+        session = '20000000-0000-4000-8000-000000000001'
+        head, previous = 'a' * 40, 'b' * 40
+        url = 'https://github.com/synthetic/gadgets/pull/27'
+        values['schedule']['tracked_reconcile_checkpoint'] = {'heads': {url: {'headRefOid': head}}}
+        records = {
+            'gadgets#27-current': {'pr': 27, 'session': session, 'head': head.upper()},
+            'gadgets#27-old': {'pr': 27, 'session': session, 'head': previous},
+            'widgets#27-old': {'pr': 27, 'session': session, 'head': previous},
+            'unqualified': {'pr': 27, 'session': session, 'head': previous},
+            'different': {'pr': 28, 'session': session, 'head': head},
+        }
+        values['dispatch']['requests'] = records
+        scope = adapter.registry(self.ap, self.config)
+        self.assertEqual(scope['unresolvedDispatchCount'], 3)
+        self.assertEqual(scope['tracked'], [{'repository': 'synthetic/gadgets', 'number': 27}])
+        self.assertEqual(set(scope['registryIndex']['byPr']), {'synthetic/gadgets#27'})
+        self.assertTrue(all('repo' not in row for row in records.values()))
+        values['schedule']['tracked_reconcile_checkpoint']['heads']['https://github.com/synthetic/widgets/pull/27'] = {'headRefOid': head}
+        self.assertEqual(adapter.registry(self.ap, self.config)['unresolvedDispatchCount'], 5)
 
     def test_one_agent_checkpoint_establishes_a_quiet_baseline(self):
         _, _, values = self.fixture()

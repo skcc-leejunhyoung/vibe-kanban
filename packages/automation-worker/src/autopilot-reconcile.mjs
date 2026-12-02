@@ -256,6 +256,9 @@ export function validateReconciliationScope(scope, repositories) {
           !/^[\w.-]+\/[\w.-]+#[1-9]\d*$/.test(key) || typeof value !== 'string' || !digest.test(value)))
       throw new Error('invalid registry index');
   }
+  if (scope.unresolvedDispatchCount !== undefined &&
+      (!Number.isSafeInteger(scope.unresolvedDispatchCount) || scope.unresolvedDispatchCount < 0))
+    throw new Error('invalid unresolved dispatch count');
   const discovery = scope.discoveryRepositories === undefined
     ? repositories
     : scope.discoveryRepositories;
@@ -995,6 +998,21 @@ export async function reconcileAutopilot({
   if (auditFingerprint !== undefined && auditFingerprint !== record.pending?.fingerprint)
     return { status: 'stale' };
   const snapshot = await collect(record.terminalReviews);
+  if (scope?.unresolvedDispatchCount > 0) {
+    // Reuse verified terminal PRs without turning a partial collection into an acknowledgeable baseline.
+    if (auditFingerprint === undefined && snapshot.terminalReviews) {
+      record.terminalReviews = snapshot.terminalReviews;
+      await persist();
+    }
+    return {
+      status: 'incomplete',
+      reason: 'dispatch_identity_unresolved',
+      unresolvedDispatchCount: scope.unresolvedDispatchCount,
+      counts: snapshot.counts,
+      checkedTracked: snapshot.checkedTracked,
+      githubReads: snapshot.githubReads,
+    };
+  }
   const checked = now();
   const at = new Date(checked).toISOString();
   if (auditFingerprint !== undefined) {

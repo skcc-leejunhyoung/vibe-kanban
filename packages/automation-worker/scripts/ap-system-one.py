@@ -16,6 +16,10 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 PR_URL = re.compile(r'https://github\.com/([^/]+/[^/]+)/pull/(\d+)')
+REPOSITORY = re.compile(r'[\w.-]+/[\w.-]+', re.ASCII)
+DISPATCH_REF = re.compile(r'([\w.-]+(?:/[\w.-]+)?)#([1-9][0-9]*)(?=$|[-_:])', re.ASCII)
+PR_NUMBER = re.compile(r'#?[1-9][0-9]*')
+SHA1 = re.compile(r'[0-9a-f]{40}', re.I)
 BOARD_ROW = re.compile(r'^\|\s*\[[^\]]+\]\((' + PR_URL.pattern + r')\)\s*\|')
 SHA256 = re.compile(r'[0-9a-f]{64}')
 UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I)
@@ -41,25 +45,57 @@ def registry_repository(row, config):
     return row.get('repo') or row.get('repository') or row.get('auto_repo') or config.get('defaultRepository')
 
 
-def dispatch_repositories(requests, reviews, config):
+def dispatch_repositories(requests, reviews, heads, config):
     aliases = {old.lower(): new.lower() for old, new in (config.get('repositoryAliases') or {}).items()}
+    def canonical(repo):
+        return aliases.get(repo.lower(), repo.lower())
+
     by_session_pr = {}
-    for ref, review in reviews.items():
-        match = re.fullmatch(r'([\w.-]+/[\w.-]+)#([1-9]\d*)', ref)
+    for ref, review in (reviews or {}).items():
+        match = DISPATCH_REF.fullmatch(ref)
         session = review.get('session_id') if isinstance(review, dict) else None
-        if match and isinstance(session, str) and UUID.fullmatch(session):
+        if match and REPOSITORY.fullmatch(match[1]) and isinstance(session, str) and UUID.fullmatch(session):
             repo, number = match.groups()
-            by_session_pr.setdefault((session.lower(), number), set()).add(aliases.get(repo.lower(), repo.lower()))
-    resolved = {}
+            by_session_pr.setdefault((session.lower(), number), set()).add(canonical(repo))
+    by_head = {}
+    for url, record in heads.items():
+        match = PR_URL.fullmatch(url)
+        head = record.get('headRefOid') if isinstance(record, dict) else None
+        if match and REPOSITORY.fullmatch(match[1]) and isinstance(head, str) and SHA1.fullmatch(head):
+            by_head.setdefault((match[2], head.lower()), set()).add(canonical(match[1]))
+
+    evidence, anchors = {}, {}
     for key, row in requests.items():
-        session = row.get('session')
-        candidates = by_session_pr.get((session.lower(), str(row['pr']).lstrip('#'))) if isinstance(session, str) else None
-        if not any(row.get(field) for field in ('repo', 'repository', 'auto_repo')) and candidates:
-            if len(candidates) != 1:
-                raise ValueError('ambiguous dispatch repository')
-            row = {**row, 'repo': next(iter(candidates))}
-        resolved[key] = row
-    return resolved
+        number = str(row['pr']).lstrip('#')
+        session, head = row.get('session'), row.get('head')
+        group = (session.lower(), number) if isinstance(session, str) and UUID.fullmatch(session) else None
+        explicit = next((row[field] for field in ('repo', 'repository', 'auto_repo') if row.get(field)), None)
+        candidates = by_session_pr.get(group, set())
+        if isinstance(head, str):
+            candidates = candidates | by_head.get((number, head.lower()), set())
+        if explicit:
+            candidates = {canonical(explicit)} if isinstance(explicit, str) and REPOSITORY.fullmatch(explicit) else set()
+        if not PR_NUMBER.fullmatch(str(row['pr'])):
+            candidates = set()
+        evidence[key] = (group, candidates, explicit)
+        if group:
+            anchors.setdefault(group, set()).update(candidates)
+
+    resolved, unresolved = {}, {}
+    for key, row in requests.items():
+        group, candidates, explicit = evidence[key]
+        if not explicit and not candidates and group and (hint := DISPATCH_REF.match(key)) and hint[2] == group[1]:
+            supported = anchors[group]
+            # A legacy key is only a hint. A verified row in the same session and PR must corroborate it.
+            if len(supported) == 1:
+                repo = next(iter(supported))
+                if canonical(hint[1]) == repo or hint[1].lower() == repo.split('/')[1]:
+                    candidates = supported
+        if len(candidates) == 1:
+            resolved[key] = {**row, 'repo': next(iter(candidates))}
+        else:
+            unresolved[key] = row
+    return resolved, unresolved
 
 
 def registry_index(stable, config):
@@ -75,8 +111,8 @@ def registry_index(stable, config):
         for key, row in items:
             default_pr = key if group == 'board_rows' else None
             pr = row.get('pr', default_pr) if isinstance(row, dict) else None
-            repo = registry_repository(row, config) if pr else None
-            if not repo or not re.fullmatch(r'#[1-9]\d*|[1-9]\d*', str(pr)):
+            repo = registry_repository(row, config) if pr and group != 'unresolved_dispatch' else None
+            if not repo or not PR_NUMBER.fullmatch(str(pr)):
                 unscoped.append((group, key, row))
                 continue
             ref = f'{repo.lower()}#{str(pr).lstrip("#")}'
@@ -101,11 +137,11 @@ def registry(ap, config, *, schedule=None):
                 if item.get('pr') and key not in periodic_keys and item.get('session') not in periodic_sessions}
     reviews = ap['load'](os.path.join(ap['AP'], 'pr-reviews.json'), {})
     review_rows = reviews.get('reviews') if isinstance(reviews, dict) else None
-    if isinstance(review_rows, dict):
-        requests = dispatch_repositories(requests, review_rows, config)
+    heads = schedule.get('tracked_reconcile_checkpoint', {}).get('heads', {})
+    resolved, unresolved = dispatch_repositories(requests, review_rows if isinstance(review_rows, dict) else {}, heads, config)
     refs = list(config.get('tracked', []))
     board_entries = [{**row, 'pr': row.get('pr', key)} for key, row in board.get('rows', {}).items()]
-    entries = board_entries + rows(requests)
+    entries = board_entries + rows(resolved)
     for key in ap['PENDING_KEYS']:
         entries += rows(schedule.get(key, []))
     for entry in entries:
@@ -114,7 +150,7 @@ def registry(ap, config, *, schedule=None):
         repo = registry_repository(entry, config)
         refs.append({'repository': repo, 'number': int(str(entry['pr']).lstrip('#'))})
     checked = set()   # repositories of PRs the periodic agent itself recorded as reconciled
-    for url in (schedule.get('tracked_reconcile_checkpoint', {}).get('heads', {})):
+    for url in heads:
         match = PR_URL.fullmatch(url)
         if not match:
             raise ValueError('unrecognized tracked PR')
@@ -123,10 +159,15 @@ def registry(ap, config, *, schedule=None):
     # Scheduling, cancellation and hold records are inputs, never rewritten here.
     stable = {key: schedule.get(key) for key in ap['PENDING_KEYS']}
     # Rendering and this periodic job's own dispatch cannot trigger the next job.
+    def dispatch_facts(records):
+        return {key: {k: v for k, v in row.items()
+                      if k != 'reconcile_checks' or row.get('status') not in ('sending', 'uncertain')}
+                for key, row in records.items()}
+
     stable.update(board={'rows': board.get('rows', {}), 'needs': board.get('needs', [])},
-                  dispatch={key: {k: v for k, v in row.items()
-                                  if k != 'reconcile_checks' or row.get('status') not in ('sending', 'uncertain')}
-                            for key, row in requests.items()})
+                  dispatch=dispatch_facts(resolved))
+    if unresolved:
+        stable['unresolved_dispatch'] = dispatch_facts(unresolved)
     digest = hashlib.sha256(json.dumps(semantic_registry(stable), sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     tracked = sorted({(ref['repository'].lower(), ref['number']) for ref in refs})
     scope = {key: config[key] for key in ('connectorId', 'githubConnectorId', 'hosts')}
@@ -148,6 +189,8 @@ def registry(ap, config, *, schedule=None):
     else:
         scope.update(projectId=config['projectId'], reviewTagId=config['reviewTagId'])
     scope.update(tracked=[{'repository': repo, 'number': number} for repo, number in tracked], registryHash=digest)
+    if unresolved:
+        scope['unresolvedDispatchCount'] = len(unresolved)
     scope['registryIndex'] = registry_index({**{key: value for key, value in stable.items() if key != 'board'},
                                             'board_rows': stable['board']['rows'],
                                             'board_needs': stable['board']['needs']}, config)
@@ -547,6 +590,8 @@ def verify_checkpoint_execution(ap, plan):
 
 
 def write_checkpoint(ap, config, prefix, evidence, task):
+    if registry(ap, config).get('unresolvedDispatchCount'):
+        raise ValueError('저장소 미확정 발송 기록이 남아 있어 대조 체크포인트를 확정할 수 없음')
     path = write_evidence(evidence_folder(ap, config), prefix, evidence)
     if task is None:
         return ap['cmd_checkpoint'](argparse.Namespace(evidence=path))
@@ -711,6 +756,7 @@ def install(ap, config, entrypoint=None):
     board_only_evidence = None
     partial_evidence = None
     full_plan = full_evidence = None
+    unresolved_dispatches = 0
 
     def can_bind_checkpoint():
         return entrypoint and 'board_snapshot' in ap and 'periodic_active' in ap
@@ -753,7 +799,7 @@ def install(ap, config, entrypoint=None):
         return 'partial:' + ','.join(sorted({row['kind'] for row in plan['checks']}))
 
     def quiet_checkpoint(due):
-        nonlocal board_only_evidence, full_plan
+        nonlocal board_only_evidence, full_plan, unresolved_dispatches
         if manual_delegation_open():
             return None, 'existing_delegation'
         state_path = ap.get('GATE_STATE')
@@ -786,7 +832,7 @@ def install(ap, config, entrypoint=None):
             request['includeAuditSnapshot'] = True
         if audit_due:
             request['auditDue'] = True
-        if evidence.get('acknowledgedFingerprint'):
+        if evidence.get('acknowledgedFingerprint') and not scope.get('unresolvedDispatchCount'):
             request.update(acknowledgedAt=acknowledged.isoformat(),
                            acknowledgedFingerprint=evidence['acknowledgedFingerprint'])
         report = ap['api']('/api/automation/autopilot/reconcile', request, timeout=110)
@@ -805,6 +851,9 @@ def install(ap, config, entrypoint=None):
                 except OSError:
                     pass  # A local cache failure must not trigger an agent on the same budget.
             return (rest, budget_deferred(report)), None
+        if scope.get('unresolvedDispatchCount') and isinstance(report, dict) and report.get('status') in ('ok', 'incomplete'):
+            unresolved_dispatches = scope['unresolvedDispatchCount']
+            return None, 'dispatch_identity_unresolved'
         if not isinstance(report, dict) or report.get('status') != 'ok':
             return None, 'source_unavailable'
         counts = report.get('counts', {})
@@ -892,7 +941,7 @@ def install(ap, config, entrypoint=None):
         return (rest, {'status': 'handled', 'source': 'code', 'evidence': path, 'counts': counts}), None
 
     def periodic(due, dry=False):
-        nonlocal board_only_evidence, partial_evidence, full_plan, full_evidence
+        nonlocal board_only_evidence, partial_evidence, full_plan, full_evidence, unresolved_dispatches
         rest, decision = original(due, dry=True)
         if dry:
             return rest, decision
@@ -911,6 +960,8 @@ def install(ap, config, entrypoint=None):
                     except OSError:
                         full_evidence = None
                 rest, result = original(due, dry=False)
+                if unresolved_dispatches and isinstance(result, dict):
+                    result = {**result, 'unresolved_dispatches': unresolved_dispatches}
                 handoff = partial_evidence or full_evidence
                 if board_only_evidence and can_bind_checkpoint():
                     handoff = board_only_evidence
@@ -926,6 +977,7 @@ def install(ap, config, entrypoint=None):
                 board_only_evidence = None
                 partial_evidence = None
                 full_plan = full_evidence = None
+                unresolved_dispatches = 0
             if isinstance(result, dict):
                 result = {**result, 'system_one_fallback': reason}
             return rest, result
@@ -941,6 +993,15 @@ def install(ap, config, entrypoint=None):
                                'hosts': config['hosts']}, ensure_ascii=False, separators=(',', ':'))
 
         def periodic_prompt():
+            if unresolved_dispatches:
+                return (
+                    f'정기 대조에서 저장소를 검증할 수 없는 발송 기록 {unresolved_dispatches}건이 분리됐다. '
+                    '정상 참조의 코드 조회는 끝났으므로 전체 목록을 다시 조회하지 않는다. '
+                    '발송 장부, 공식 리뷰 세션·PR 연결과 체크포인트를 대조해 미확정 기록의 저장소 근거를 보고한다. '
+                    'PR 번호만으로 저장소를 추정하거나 기존 발송과 대기 상태를 변경하지 않는다. '
+                    '이번 코드 조회는 일부 범위만 검증했으므로 전체 체크포인트를 작성하지 않는다. '
+                    '최종 응답 첫 줄은 RECONCILE 다음에 status=error, changed=true, summary를 담은 JSON 한 줄이다.'
+                )
             if partial_evidence:
                 command = shlex.join([sys.executable, *entrypoint, 'checkpoint-partial', '--input', partial_evidence])
                 return (
@@ -1068,6 +1129,56 @@ def install_automatic_routing(ap, pinned=False):
     ap['select_for'] = select
 
 
+def install_dispatch_tracking(ap, config):
+    original_command, original_send, original_save = (ap[name] for name in ('cmd_send', 'guarded_send', 'save'))
+
+    def command(args):
+        if not args.pr:
+            return original_command(args)
+        target = None
+
+        def send(session, message, host, **kwargs):
+            nonlocal target
+            digest = hashlib.sha256(message.strip().encode()).hexdigest()
+            key = kwargs.get('key') or hashlib.sha256(f'{host}:{session}:{digest}'.encode()).hexdigest()
+            row = {'session': session, 'pr': kwargs['pr'], 'head': kwargs['head']}
+            # cmd_send has already validated automatic and manual targets before calling guarded_send.
+            if kwargs.get('auto'):
+                row['repo'] = kwargs['auto']['repo']
+            elif kwargs.get('manual') and session != ap['autopilot']()['session']:
+                row['repo'] = args.repo
+            reviews = ap['load'](os.path.join(ap['AP'], 'pr-reviews.json'), {})
+            schedule = ap['load'](ap['SCHED'], {})
+            review_rows = reviews.get('reviews') if isinstance(reviews, dict) else None
+            checkpoint = schedule.get('tracked_reconcile_checkpoint') if isinstance(schedule, dict) else None
+            heads = checkpoint.get('heads') if isinstance(checkpoint, dict) else None
+            resolved, _ = dispatch_repositories(
+                {key: row}, review_rows if isinstance(review_rows, dict) else {},
+                heads if isinstance(heads, dict) else {}, config)
+            if key not in resolved:
+                return {'ok': False, 'error': '대상 PR 저장소를 검증할 수 없음: 공식 리뷰 연결 또는 검증된 --repo 필요'}
+            target = (key, host, digest, resolved[key])
+            return original_send(session, message, host, **kwargs)
+
+        def save(path, value):
+            if path == ap['DISPATCH'] and target:
+                key, host, digest, identity = target
+                row = value['requests'].get(key)
+                if row and row.get('host') == host and row.get('prompt_sha') == digest and all(
+                        row.get(field) == identity[field] for field in ('session', 'pr', 'head')):
+                    # Keep the identity in the original atomic send/resource-wait write.
+                    row.setdefault('repo', identity['repo'])
+            return original_save(path, value)
+
+        ap['guarded_send'], ap['save'] = send, save
+        try:
+            return original_command(args)
+        finally:
+            ap['guarded_send'], ap['save'] = original_send, original_save
+
+    ap['cmd_send'] = command
+
+
 def wire_automatic_sends(ap, adapter_args):
     original_send = ap['guarded_send']
     original_vk = ap['vk']
@@ -1169,6 +1280,7 @@ def main():
             except (KeyError, TypeError, ValueError, OSError) as error:
                 print(json.dumps({'ok': False, 'error': str(error)}, ensure_ascii=False))
                 return 1
+        install_dispatch_tracking(ap, config)
         install(ap, config, [os.path.abspath(__file__), '--ap', os.path.abspath(args.ap),
                              '--config', os.path.abspath(args.config)])
     sys.argv = [args.ap, *args.arguments]

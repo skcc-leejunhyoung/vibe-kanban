@@ -118,8 +118,19 @@ back to its original gate on an unsupported registry or failed source read.
 No live `ap`, launchd job or runtime ledger is changed by this implementation.
 
 When the existing gate says its 30-minute checkpoint is due, the adapter reads
-registered PRs from the schedule, board and dispatch ledger. The authenticated
-worker `/api/autopilot/reconcile` endpoint verifies each project's tag and reads all review-tagged
+registered PRs from the schedule, board and dispatch ledger. PR sends through
+the enabled adapter save the verified repository in the first normal dispatch
+write, including resource waits. If the repository cannot be verified, the
+adapter asks for a review link or validated explicit repository before sending.
+Legacy rows can be resolved by a review session and PR number, a checkpoint's
+exact PR number and head, or a repository hint corroborated by another resolved
+row for the same session and PR number. Rows without a unique match remain in
+the ledger and keep their sessions watched. The worker reads the rest of the
+scope and reports `dispatch_identity_unresolved` with a count before any
+checkpoint can be acknowledged.
+
+The authenticated worker `/api/autopilot/reconcile` endpoint verifies each
+project's tag and reads all review-tagged
 issues (100-row pages, including candidates without sessions), every linked PR,
 review-requested PRs in the GitHub connector's explicit repository allowlist,
 current heads and all decision reviews, plus every session's queue/execution and
