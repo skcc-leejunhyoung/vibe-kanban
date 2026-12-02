@@ -33,7 +33,8 @@ class DispatchTrackingTests(unittest.TestCase):
         status = 'sending'
         review = {}
         ap = {'AP': 'state', 'DISPATCH': 'dispatch', 'SCHED': 'schedule',
-              'load': lambda _, default: {'reviews': review}, 'autopilot': lambda: {'session': 'autopilot'},
+              'load': lambda path, default: {'reviews': review} if path.endswith('pr-reviews.json') else default,
+              'locked': lambda _: contextlib.nullcontext(), 'autopilot': lambda: {'session': 'autopilot'},
               'out': errors.append}
 
         def write_dispatch(status):
@@ -90,10 +91,11 @@ class DispatchTrackingTests(unittest.TestCase):
             config.write_text(json.dumps({'enabled': True, 'hosts': ['synthetic'],
                                           'defaultRepository': 'synthetic/widgets'}))
             original = """#!/usr/bin/env python3
-import argparse, json, sys
+import argparse, contextlib, json, sys
 AP = '.'
 DISPATCH = 'dispatch'
 def load(path, default): return default
+def locked(path): return contextlib.nullcontext()
 def save(path, value): print(json.dumps(value))
 def out(value): print(json.dumps(value))
 def autopilot(): return {'session': 'synthetic'}
@@ -102,6 +104,7 @@ def guarded_send(session, message, host, **kwargs):
     row = {'host': host, 'session': session, 'pr': kwargs['pr'], 'head': kwargs['head'],
            'prompt_sha': hashlib.sha256(message.encode()).hexdigest(), 'status': 'sending'}
     save(DISPATCH, {'requests': {kwargs['key']: row}})
+    return {'ok': True}
 def cmd_send(args):
     guarded_send(args.session, 'synthetic', 'host', pr=args.pr, head=args.head, key='synthetic')
 def periodic_gate(due, dry=False): return due, None
@@ -122,6 +125,93 @@ def main():
             sending = subprocess.check_output([str(path), 'send'], text=True)
             self.assertEqual(json.loads(sending)['requests']['synthetic']['repo'], 'synthetic/widgets')
             self.assertEqual(json.loads(subprocess.check_output([*command, 'gate'], text=True)), ['gate'])
+
+    def test_existing_key_requires_matching_target_before_linking_or_sending(self):
+        session = '20000000-0000-4000-8000-000000000003'
+        head = 'b' * 40
+        message = 'synthetic review'
+        old = {'host': 'machine', 'session': session, 'pr': '42', 'head': head, 'repo': 'synthetic/widgets',
+               'prompt_sha': hashlib.sha256(message.encode()).hexdigest(), 'execution_id': 'synthetic-execution'}
+        rows = {'review-key': old}
+        held, links, attempts = [], [], []
+        reviews = {}
+
+        @contextlib.contextmanager
+        def locked(path):
+            self.assertNotIn(path, held)
+            held.append(path)
+            try:
+                yield
+            finally:
+                held.remove(path)
+
+        def load(path, default):
+            if path == 'dispatch':
+                self.assertIn('dispatch', held)
+                return {'requests': rows}
+            return {'reviews': reviews}
+
+        ap = {'AP': 'state', 'INBOX': 'inbox', 'DISPATCH': 'dispatch', 'load': load, 'locked': locked,
+              'save': lambda *_: None, 'autopilot': lambda: {'session': 'autopilot'}, 'RESOURCE_WAIT': 'resource_wait'}
+
+        def link_item(args):
+            with ap['locked']('inbox'):
+                self.assertEqual(held, ['inbox', 'dispatch'])
+                args.key = 'review-key'
+                if not args.dry_run:
+                    links.append(args.key)
+
+        def guarded_send(session, message, host, **kwargs):
+            with ap['locked']('dispatch'):
+                self.assertEqual(held, ['dispatch'])
+                attempts.append(kwargs['key'])
+                return {'ok': True, 'duplicate': True, **old}
+
+        def cmd_send(args):
+            if args.item:
+                ap['link_item'](args)
+            result = ap['guarded_send'](args.session, message, args.host, key=args.key, pr=args.pr, head=args.head)
+            if result.get('ok'):
+                self.assertEqual(held, [])
+            return result
+
+        ap.update(cmd_send=cmd_send, guarded_send=guarded_send, link_item=link_item)
+        adapter.install_dispatch_tracking(ap, {'repositoryAliases': {'synthetic/old-widgets': 'synthetic/widgets'}})
+        args = SimpleNamespace(pr='42', head=head, session=session, host='machine', item=True, key=None, auto=None,
+                               manual='synthetic reason', repo='synthetic/gadgets', dry_run=False)
+        for status in ('started', 'queued', 'uncertain', 'refused', 'resource_wait'):
+            old['status'] = status
+            with self.subTest(status=status):
+                result = ap['cmd_send'](args)
+                self.assertIn('다른 저장소', result['error'])
+                self.assertNotIn('execution_id', result)
+        self.assertEqual((links, attempts, held), ([], [], []))
+
+        args.repo = 'synthetic/old-widgets'
+        result = ap['cmd_send'](args)
+        self.assertEqual(result['execution_id'], 'synthetic-execution')
+        self.assertEqual(links, ['review-key'])
+        args.head = 'c' * 40
+        self.assertFalse(ap['cmd_send'](args)['ok'])
+        args.head, args.pr = head, None
+        self.assertFalse(ap['cmd_send'](args)['ok'])
+
+        args.pr = '42'
+        old.pop('repo')
+        old['status'] = 'resource_wait'
+        old['wait'] = {'args': {'repo': 'synthetic/widgets'}}
+        self.assertTrue(ap['cmd_send'](args)['ok'])
+        old.pop('wait')
+        old['status'] = 'started'
+        self.assertFalse(ap['cmd_send'](args)['ok'])
+        reviews['synthetic/widgets#42'] = {'session_id': session}
+        self.assertTrue(ap['cmd_send'](args)['ok'])
+        old['head'] = head[:8]
+        self.assertFalse(ap['cmd_send'](args)['ok'])
+        args.head = old['head']
+        self.assertTrue(ap['cmd_send'](args)['ok'])
+        self.assertEqual(attempts, ['review-key'] * 4)
+        self.assertEqual(held, [])
 
 
 class AutopilotExecutorTests(unittest.TestCase):

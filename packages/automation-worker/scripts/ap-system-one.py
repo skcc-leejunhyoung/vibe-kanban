@@ -1195,36 +1195,119 @@ def install_automatic_routing(ap, pinned=False):
 
 
 def install_dispatch_tracking(ap, config):
-    original_command, original_send, original_save = (ap[name] for name in ('cmd_send', 'guarded_send', 'save'))
+    original_command, original_send, original_save, original_locked = (
+        ap[name] for name in ('cmd_send', 'guarded_send', 'save', 'locked'))
+    original_link = ap.get('link_item')
 
     def command(args):
-        if not args.pr:
-            return original_command(args)
-        row = {'session': args.session, 'pr': args.pr, 'head': args.head}
-        if args.auto or (args.manual and args.session != ap['autopilot']()['session']):
-            # The installed command validates the explicit PR target before calling guarded_send.
-            row['repo'] = args.repo
-            if args.auto and re.fullmatch(r'[0-9]+', args.pr):
-                row['pr'] = args.pr.lstrip('0')
-        reviews = ap['load'](os.path.join(ap['AP'], 'pr-reviews.json'), {})
-        review_rows = reviews.get('reviews') if isinstance(reviews, dict) else None
-        resolved, _ = dispatch_repositories(
-            {'send': row}, review_rows if isinstance(review_rows, dict) else {}, {}, config)
-        if not resolved:
-            ap['out']({'ok': False, 'error': '대상 PR 저장소를 검증할 수 없음: 공식 리뷰 연결 또는 검증된 --repo 필요'})
-            return 1
-        repository = resolved['send']['repo']
-        target = None
+        repository, review_rows = None, {}
+        if args.pr:
+            row = {'session': args.session, 'pr': args.pr, 'head': args.head}
+            if args.auto or (args.manual and args.session != ap['autopilot']()['session']):
+                # The installed command validates the explicit target before calling guarded_send.
+                row['repo'] = args.repo
+                if args.auto and re.fullmatch(r'[0-9]+', args.pr):
+                    row['pr'] = args.pr.lstrip('0')
+            reviews = ap['load'](os.path.join(ap['AP'], 'pr-reviews.json'), {})
+            if isinstance(reviews, dict) and isinstance(reviews.get('reviews'), dict):
+                review_rows = reviews['reviews']
+            resolved, _ = dispatch_repositories({'send': row}, review_rows, {}, config)
+            if not resolved:
+                ap['out']({'ok': False, 'error': '대상 PR 저장소를 검증할 수 없음: 공식 리뷰 연결 또는 검증된 --repo 필요'})
+                return 1
+            repository = resolved['send']['repo']
+
+        dispatch_lock = contextlib.ExitStack()
+        dispatch_owned = inbox_owned = False
+        target = item_args = None
+
+        def acquire_dispatch():
+            nonlocal dispatch_owned
+            if not dispatch_owned:
+                dispatch_lock.enter_context(original_locked(ap['DISPATCH']))
+                dispatch_owned = True
+
+        def release_dispatch():
+            nonlocal dispatch_owned
+            dispatch_lock.close()
+            dispatch_owned = False
+
+        def locked(path):
+            if (dispatch_owned and path == ap['DISPATCH']) or (inbox_owned and path == ap['INBOX']):
+                return contextlib.nullcontext()
+            return original_locked(path)
+
+        def key_problem(key, host, session, digest, pr, head):
+            path = ap['DISPATCH']
+            state = ap['load'](path, None)
+            if state is None and not os.path.exists(path):
+                return None
+            if not isinstance(state, dict) or not isinstance(state.get('requests'), dict):
+                return '전송 장부를 읽을 수 없어 발송 key 검증 보류'
+            old = state['requests'].get(key)
+            if old is None:
+                return None
+            if not isinstance(old, dict) or (old.get('host'), old.get('session'), old.get('prompt_sha')) != (host, session, digest):
+                return '같은 발송 key가 다른 요청에 사용됨'
+            if not pr and not old.get('pr'):
+                return None
+            same_head = (isinstance(head, str) and re.fullmatch(r'[0-9a-f]{7,40}', head, re.I)
+                         and str(old.get('head')).lower() == head.lower())
+            if old.get('pr') and pr and same_head and str(old['pr']).lstrip('#') == str(pr).lstrip('#'):
+                wait = old.get('wait')
+                legacy_args = wait.get('args') if isinstance(wait, dict) else None
+                if (old.get('status') == ap.get('RESOURCE_WAIT') and isinstance(legacy_args, dict)
+                        and not any(old.get(field) for field in ('repo', 'repository', 'auto_repo'))):
+                    # Legacy resource waits retained the original, validated send arguments.
+                    old = {**old, 'repo': legacy_args.get('repo')}
+                resolved, _ = dispatch_repositories({key: old}, review_rows, {}, config)
+                if resolved.get(key, {}).get('repo') == repository:
+                    return None
+            return '같은 발송 key에 다른 저장소·PR·head가 있거나 기존 발송의 대상을 확인할 수 없음'
+
+        def link(args):
+            nonlocal item_args
+            item_args = args
+
+        def prepare_item(host, session, digest, pr, head):
+            nonlocal inbox_owned
+            with original_locked(ap['INBOX']):
+                acquire_dispatch()
+                inbox_owned = True
+                dry = item_args.dry_run
+                try:
+                    # Resolve the key without writing, so an old execution cannot settle the wrong inbox item.
+                    item_args.dry_run = True
+                    problem = original_link(item_args) or key_problem(item_args.key, host, session, digest, pr, head)
+                    item_args.dry_run = dry
+                    return problem if problem or dry else original_link(item_args)
+                finally:
+                    item_args.dry_run = dry
+                    inbox_owned = False
 
         def send(session, message, host, **kwargs):
             nonlocal target
             digest = hashlib.sha256(message.strip().encode()).hexdigest()
-            key = kwargs.get('key') or hashlib.sha256(f'{host}:{session}:{digest}'.encode()).hexdigest()
-            target = (key, host, digest, session, kwargs['pr'], kwargs['head'])
-            return original_send(session, message, host, **kwargs)
+            pr, head = kwargs['pr'], kwargs['head']
+            ap['autopilot']()
+            if item_args is not None:
+                if problem := prepare_item(host, session, digest, pr, head):
+                    return {'ok': False, 'error': problem}
+                key = kwargs['key'] = item_args.key
+            else:
+                key = kwargs.get('key') or hashlib.sha256(f'{host}:{session}:{digest}'.encode()).hexdigest()
+                acquire_dispatch()
+                if problem := key_problem(key, host, session, digest, pr, head):
+                    return {'ok': False, 'error': problem}
+            target = (key, host, digest, session, pr, head)
+            result = original_send(session, message, host, **kwargs)
+            # The legacy command may write a resource wait after guarded_send returns.
+            if result.get('error') != '자원 게이트 보류':
+                release_dispatch()
+            return result
 
         def save(path, value):
-            if path == ap['DISPATCH'] and target:
+            if repository and path == ap['DISPATCH'] and target:
                 key, host, digest, session, pr, head = target
                 row = value['requests'].get(key)
                 if row and (row.get('host'), row.get('prompt_sha'), row.get('session'),
@@ -1233,11 +1316,16 @@ def install_dispatch_tracking(ap, config):
                     row.setdefault('repo', repository)
             return original_save(path, value)
 
-        ap['guarded_send'], ap['save'] = send, save
+        ap.update(guarded_send=send, save=save, locked=locked)
+        if original_link:
+            ap['link_item'] = link
         try:
             return original_command(args)
         finally:
-            ap['guarded_send'], ap['save'] = original_send, original_save
+            release_dispatch()
+            ap.update(guarded_send=original_send, save=original_save, locked=original_locked)
+            if original_link:
+                ap['link_item'] = original_link
 
     ap['cmd_send'] = command
 

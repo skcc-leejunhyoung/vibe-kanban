@@ -985,6 +985,28 @@ function reconciliationAudit(snapshot) {
   }).map(([name, facts]) => [name, { version: sha(facts), facts }]));
 }
 
+function observeReviewRequestRounds(record, snapshot) {
+  const requests = record.reviewRequestRounds ?? {};
+  const active = new Map();
+  // Absence from a partial collection is not evidence that a request was withdrawn.
+  for (const pr of snapshot.facts?.heads ?? []) {
+    const previous = requests[pr.id];
+    if (snapshot.terminalReviews?.[pr.id]?.merged === true) {
+      delete requests[pr.id];
+      continue;
+    }
+    if (!previous && pr.state !== 'open') continue;
+    const awaiting = pr.awaitingReview === true;
+    const round = (previous?.round ?? 0) + (previous && !previous.awaiting && awaiting ? 1 : 0);
+    requests[pr.id] = { awaiting, round };
+    if (awaiting && round)
+      for (const key of [pr.key, ...(pr.aliases ?? [])]) active.set(key, round);
+  }
+  if (record.reviewRequestRounds || Object.keys(requests).length)
+    record.reviewRequestRounds = requests;
+  return active;
+}
+
 // Only an official, later agent checkpoint can acknowledge a changed baseline.
 export async function reconcileAutopilot({
   scope,
@@ -1003,6 +1025,7 @@ export async function reconcileAutopilot({
   if (scope?.unresolvedDispatchCount > 0) {
     let followups;
     if (auditFingerprint === undefined) {
+      const requestRounds = observeReviewRequestRounds(record, snapshot);
       const boardPending = reconcileBoardReviews(scope, record, snapshot, Date.parse(scope.boardAcknowledgedAt), checked);
       const index = indexFacts(snapshot.facts);
       const baseline = record.baseline?.index?.workspaces ? record.baseline : record.incompleteBaseline;
@@ -1014,13 +1037,26 @@ export async function reconcileAutopilot({
       }
       const changes = reconciliationChanges(baseline ?? record.incompleteBaseline, index, snapshot);
       const boardKeys = new Set(boardPending.map(({ key }) => key));
+      const checks = changes?.checks ?? [];
+      const prChecks = new Map(checks.filter(({ kind, before, after }) =>
+        kind === 'pr' && after && (after.state === 'open' || before?.state === 'open'))
+        .map((check) => [check.key, check]));
+      for (const [key, after] of Object.entries(index?.prs ?? {})) {
+        const round = requestRounds.get(after.key);
+        if (!round) continue;
+        const check = prChecks.get(key) ?? { kind: 'pr', key, before: null, after };
+        prChecks.set(key, { ...check, version: sha(['pr-review-request', key, after.version, round]) });
+      }
       // A missing PR in this scope may be an unresolved dispatch, so do not report its removal.
       followups = [
-        ...boardPending.map((item) => ({ kind: 'board-review', version: sha(['board-review', item.key, item.fingerprint]), after: item })),
+        ...boardPending.map((item) => {
+          const round = requestRounds.get(item.key);
+          const version = sha(['board-review', item.key, item.fingerprint, ...(round ? [round] : [])]);
+          return { kind: 'board-review', version, after: item };
+        }),
         ...(snapshot.dueResumes ?? []).map((resume) => ({ kind: 'resume', version: sha(['resume', resume]), after: resume })),
-        ...(changes?.checks ?? []).filter(({ kind, before, after }) =>
-          after && (kind === 'issue' || (kind === 'pr' && (after.state === 'open' || before?.state === 'open') &&
-            ![after.key, ...after.aliases].some((key) => boardKeys.has(key))))),
+        ...checks.filter(({ kind, after }) => kind === 'issue' && after),
+        ...[...prChecks.values()].filter(({ after }) => ![after.key, ...after.aliases].some((key) => boardKeys.has(key))),
       ];
       if (snapshot.terminalReviews) record.terminalReviews = snapshot.terminalReviews;
       await persist();
@@ -1052,6 +1088,8 @@ export async function reconcileAutopilot({
     };
   }
   const bound = scope?.acknowledgedFingerprint;
+  if (record.reviewRequestRounds)
+    observeReviewRequestRounds(record, snapshot);
   delete record.incompleteBaseline;
   const pending = record.pending;
   const acknowledged = Date.parse(acknowledgedAt);

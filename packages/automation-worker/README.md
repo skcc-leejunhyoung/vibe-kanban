@@ -132,15 +132,19 @@ No live `ap`, launchd job or runtime ledger is changed by this implementation.
 When the existing gate says its 30-minute checkpoint is due, the adapter reads
 registered PRs from the schedule, board and dispatch ledger. PR sends through
 the enabled adapter save the verified repository in the first normal dispatch
-write, including resource waits. If the repository cannot be verified, the
-adapter asks for a review link or validated explicit repository before sending.
+write, including resource waits. Reusing a dispatch key requires the original
+repository, PR number, and head, even when linking to an inbox item. If the
+repository cannot be verified, the adapter asks for a review link or validated
+explicit repository before sending.
 Legacy rows can be resolved by a review session and PR number or a qualified
 repository key verified against the checkpoint's exact PR number and head.
 A short name can corroborate a resolved row for the same session and PR number.
 Rows without a unique match remain watched. While they remain unresolved, the
 worker reports incomplete coverage and returns verified board, PR, issue and
 due resume followups. The gate records new followups in the existing inbox by
-version and rechecks unchanged incomplete scopes at 30-minute intervals.
+version and rechecks unchanged incomplete scopes at 30-minute intervals. An
+observed withdrawal followed by a new review request starts another followup
+round, including when the head is unchanged.
 The complete checkpoint remains pending.
 
 The authenticated worker `/api/autopilot/reconcile` endpoint verifies each

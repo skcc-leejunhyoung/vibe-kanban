@@ -1147,6 +1147,53 @@ test('incomplete observations report initial review requests and later changes e
   assert.equal(record.pending, undefined);
 });
 
+test('an observed same-head review re-request gets a new incomplete followup version once', async (t) => {
+  for (const onBoard of [false, true]) {
+    await t.test(onBoard ? 'board review' : 'PR review', async () => {
+      const h = fixture();
+      h.issueCount = 0;
+      const target = { repository: 'synthetic/widgets', number: 7 };
+      h.scope = { ...scope, unresolvedDispatchCount: 1, boardPrs: onBoard ? ['synthetic/widgets#7'] : [] };
+      let record = {};
+      const poll = (requested) => {
+        h.discovered = requested ? [target] : [];
+        return reconcileAutopilot({ scope: h.scope, record, collect: h.collect, persist: async () => {} });
+      };
+      await poll(false);
+      const [first] = (await poll(true)).followups;
+      assert.equal(first.kind, onBoard ? 'board-review' : 'pr');
+      assert.equal((await poll(true)).followups[0].version, first.version);
+      await poll(false);
+      record = JSON.parse(JSON.stringify(record)); // The worker can restart between observations.
+      const [second] = (await poll(true)).followups;
+      assert.equal(second.after.head, first.after.head);
+      assert.notEqual(second.version, first.version);
+      assert.equal((await poll(true)).followups[0].version, second.version);
+    });
+  }
+});
+
+test('a re-request is reported even when the PR facts match the last complete checkpoint', async () => {
+  const h = fixture();
+  h.issueCount = 0;
+  const target = { repository: 'synthetic/widgets', number: 7 };
+  const record = {};
+  const poll = () => reconcileAutopilot({ scope: h.scope, record, collect: h.collect, persist: async () => {} });
+  h.discovered = [target];
+  h.scope = { ...scope, boardPrs: [] };
+  await poll();
+  record.baseline = record.pending;
+  h.scope = { ...h.scope, unresolvedDispatchCount: 1 };
+  assert.deepEqual((await poll()).followups, []);
+  h.discovered = [];
+  await poll();
+  h.discovered = [target];
+  const [resumed] = (await poll()).followups;
+  assert.equal(resumed.kind, 'pr');
+  assert.equal(resumed.after.awaitingReview, true);
+  assert.equal((await poll()).followups[0].version, resumed.version);
+});
+
 test('board work is isolated only if the other reconciliation facts are unchanged', async () => {
   const pending = {
     key: 'synthetic/widgets#7',
