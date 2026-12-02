@@ -153,6 +153,13 @@ async fn queue_message_inner(
         )
         .await?
     };
+    if !payload.autopilot_policy {
+        deployment
+            .container()
+            .validate_followup_tier(&executor_config)
+            .await
+            .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    }
     let data = DraftFollowUpData {
         message: payload.message,
         executor_config,
@@ -333,6 +340,11 @@ async fn steer_message(
         handoff: payload.handoff,
         autopilot_policy: false,
     };
+    deployment
+        .container()
+        .validate_followup_tier(&data.executor_config)
+        .await
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
 
     let workspace = Workspace::find_by_id(pool, session.workspace_id)
         .await?

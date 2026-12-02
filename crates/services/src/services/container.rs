@@ -2219,6 +2219,19 @@ pub trait ContainerService {
         super::autopilot::resolve_executor(session_id, current).await
     }
 
+    async fn validate_followup_tier(&self, config: &ExecutorConfig) -> Result<(), ContainerError> {
+        #[cfg(not(feature = "qa-mode"))]
+        if let Some(executors::executors::CodingAgent::Codex(mut codex)) =
+            ExecutorConfigs::get_cached().get_coding_agent(&config.profile_id())
+        {
+            codex.apply_overrides(config);
+            codex.validate_followup_tier().await?;
+        }
+        #[cfg(feature = "qa-mode")]
+        let _ = config;
+        Ok(())
+    }
+
     /// Create the row for a follow-up turn running `data`. Call with the
     /// session start lock held and no turn running.
     async fn create_followup_record(
@@ -2275,6 +2288,7 @@ pub trait ContainerService {
                 return Err(ExecutorError::UnknownExecutorType(profile_id.to_string()).into());
             }
         }
+        self.validate_followup_tier(&data.executor_config).await?;
         // A message queued for another agent is that agent's official
         // handoff, never a turn of the current one.
         let action_type = coding_turn_request(

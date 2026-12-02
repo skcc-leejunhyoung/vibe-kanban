@@ -324,6 +324,28 @@ fn advertised_service_tiers(model: &codex_app_server_protocol::Model) -> Vec<Mod
     tiers
 }
 
+fn validate_advertised_tier(
+    models: &[codex_app_server_protocol::Model],
+    model: &str,
+    tier: &str,
+) -> Result<(), ExecutorError> {
+    let tiers = models
+        .iter()
+        .find(|entry| entry.model == model)
+        .map(advertised_service_tiers)
+        .unwrap_or_default();
+    if tiers.iter().any(|entry| entry.id == tier) {
+        return Ok(());
+    }
+    let supported = tiers
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect::<Vec<_>>();
+    Err(ExecutorError::Io(std::io::Error::other(format!(
+        "Codex model {model} does not advertise tier {tier} (available tiers: {supported:?})"
+    ))))
+}
+
 /// Convert the app server's live `model/list` catalog into the shared selector
 /// config. Returns `None` when no picker-visible model is present so callers
 /// keep the static fallback list. Stays free of `~/.codex/config.toml` — the
@@ -1061,6 +1083,38 @@ impl Codex {
         .await
     }
 
+    /// Check the effective explicit tier against the live catalog before
+    /// creating a follow-up execution or consuming a queued message.
+    pub async fn validate_followup_tier(&self) -> Result<(), ExecutorError> {
+        let selected = self.selected_model();
+        let (model, fast) = match &selected {
+            Some(SelectedModel::Model(id)) => resolve_model(Some(id)),
+            Some(SelectedModel::Custom { .. }) => return Ok(()),
+            None => (None, false),
+        };
+        let Some(Some(tier)) = self.effective_service_tier(fast) else {
+            return Ok(());
+        };
+        let models = self.fetch_live_models().await.map_err(|error| {
+            ExecutorError::Io(std::io::Error::other(format!(
+                "Could not verify Codex tier {tier}: {error}"
+            )))
+        })?;
+        let model = model
+            .or_else(|| {
+                models
+                    .iter()
+                    .find(|entry| entry.is_default)
+                    .map(|entry| entry.model.as_str())
+            })
+            .ok_or_else(|| {
+                ExecutorError::Io(std::io::Error::other(
+                    "Could not verify the Codex tier because the default model is unknown",
+                ))
+            })?;
+        validate_advertised_tier(&models, model, &tier)
+    }
+
     /// Resolve the execution host's layered configuration without starting a thread.
     pub async fn host_service_tier(
         &self,
@@ -1287,10 +1341,7 @@ impl Codex {
             Some(SelectedModel::Custom { model, .. }) => (Some(model.clone()), false),
             None => (None, false),
         };
-        let service_tier = self
-            .service_tier
-            .clone()
-            .or_else(|| is_fast.then(|| Some(ServiceTier::Fast.request_value().to_string())));
+        let service_tier = self.effective_service_tier(is_fast);
 
         ThreadStartParams {
             model,
@@ -1307,6 +1358,12 @@ impl Codex {
             service_tier,
             ..Default::default()
         }
+    }
+
+    fn effective_service_tier(&self, legacy_fast: bool) -> Option<Option<String>> {
+        self.service_tier
+            .clone()
+            .or_else(|| legacy_fast.then(|| Some(ServiceTier::Fast.request_value().to_string())))
     }
 
     fn build_config_overrides(&self) -> Option<HashMap<String, Value>> {
@@ -2283,6 +2340,16 @@ done
 
         let mini = &config.models[1];
         assert!(mini.service_tiers.is_empty());
+    }
+
+    #[test]
+    fn paid_followup_tier_must_be_advertised_for_the_selected_model() {
+        let models = vec![
+            live_model(json!({"model": "synthetic-sol", "additionalSpeedTiers": ["fast"]})),
+            live_model(json!({"model": "synthetic-other", "additionalSpeedTiers": ["ultrafast"]})),
+        ];
+        assert!(super::validate_advertised_tier(&models, "synthetic-sol", "priority").is_ok());
+        assert!(super::validate_advertised_tier(&models, "synthetic-sol", "ultrafast").is_err());
     }
 
     #[test]

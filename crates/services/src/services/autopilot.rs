@@ -321,6 +321,8 @@ struct ExecutorSelection {
     executor: BaseCodingAgent,
     model_id: String,
     reasoning_id: Option<String>,
+    #[serde(default, with = "serde_with::rust::double_option")]
+    service_tier: Option<Option<String>>,
 }
 
 impl ExecutorSelection {
@@ -338,6 +340,9 @@ impl ExecutorSelection {
         }
         if self.executor != current.executor || current.model_id.as_ref() != Some(&self.model_id) {
             current.service_tier = None;
+        }
+        if let Some(tier) = self.service_tier {
+            current.service_tier = Some(tier);
         }
         current.executor = self.executor;
         current.model_id = Some(self.model_id);
@@ -384,6 +389,7 @@ fn automatic_selection_preserves_permission_and_honors_a_session_preset() {
         executor: BaseCodingAgent::Codex,
         model_id: "gpt-5.6-sol-fast".into(),
         reasoning_id: None,
+        service_tier: None,
     };
     let next = selection().apply(current.clone());
     assert_eq!(next.executor, BaseCodingAgent::Codex);
@@ -393,6 +399,11 @@ fn automatic_selection_preserves_permission_and_honors_a_session_preset() {
     current.model_id = Some("test-model".into());
     current.service_tier = Some(Some("ultrafast".into()));
     assert!(selection().apply(current.clone()).service_tier.is_none());
+    let standard: ExecutorSelection = serde_json::from_value(json!({
+        "executor": "CODEX", "model_id": "test-model", "service_tier": null
+    }))
+    .unwrap();
+    assert_eq!(standard.apply(current.clone()).service_tier, Some(None));
     current.variant = Some("SYNTHETIC_PIN".into());
     assert_eq!(selection().apply(current.clone()), current);
 }

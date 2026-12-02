@@ -503,6 +503,11 @@ async fn follow_up_inner(
     // `resolve_followup_executor_config`.
     let executor_config =
         resolve_followup_executor_config(payload.executor_config, latest_executor_config);
+    deployment
+        .container()
+        .validate_followup_tier(&executor_config)
+        .await
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let executor_profile_id = executor_config.profile_id();
 
     if session.executor.is_none() {
@@ -764,6 +769,11 @@ async fn handoff_inner(
     // The session's permission policy carries over unless one is named.
     let executor_config =
         resolve_followup_executor_config(payload.executor_config, latest_executor_config);
+    deployment
+        .container()
+        .validate_followup_tier(&executor_config)
+        .await
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
     let cleanup_action = deployment.container().cleanup_actions_for_repos(&repos);
     // The official handoff from the agent whose session it would continue.
