@@ -1194,6 +1194,45 @@ test('a re-request is reported even when the PR facts match the last complete ch
   assert.equal((await poll()).followups[0].version, resumed.version);
 });
 
+test('a review request withdrawn in complete scope is offered once after the scope becomes incomplete', async (t) => {
+  for (const legacy of [false, true]) {
+    await t.test(legacy ? 'restored state without round history' : 'complete polls record the withdrawal', async () => {
+      const h = fixture();
+      const target = { repository: 'synthetic/widgets', number: 7 };
+      h.issueCount = 0;
+      h.scope = { ...scope, boardPrs: [] };
+      h.discovered = [target];
+      let record = {};
+      const poll = () => reconcileAutopilot({ scope: h.scope, record, collect: h.collect, persist: async () => {} });
+      await poll();
+      record.baseline = record.pending;
+      h.discovered = [];
+      const beforeAudit = structuredClone(record);
+      const audit = await reconcileAutopilot({
+        scope: { ...h.scope, verifyAuditFingerprint: record.pending.fingerprint },
+        record, collect: h.collect, persist: async () => assert.fail('audit persisted review request state'),
+      });
+      assert.equal(audit.status, 'changed');
+      assert.deepEqual(record, beforeAudit);
+      await poll();
+      assert.equal(record.pending.index.prs[7].awaitingReview, false);
+      if (legacy) delete record.reviewRequestRounds;
+      record = JSON.parse(JSON.stringify(record));
+
+      h.scope = { ...h.scope, unresolvedDispatchCount: 1 };
+      h.discovered = [target];
+      const report = await poll();
+      assert.equal(report.status, 'incomplete');
+      assert.equal(record.baseline.index.prs[7].awaitingReview, true);
+      const [followup] = report.followups;
+      assert.equal(report.followups.length, 1);
+      assert.equal(followup.kind, 'pr');
+      assert.equal(followup.after.awaitingReview, true);
+      assert.deepEqual((await poll()).followups, [followup]);
+    });
+  }
+});
+
 test('board work is isolated only if the other reconciliation facts are unchanged', async () => {
   const pending = {
     key: 'synthetic/widgets#7',

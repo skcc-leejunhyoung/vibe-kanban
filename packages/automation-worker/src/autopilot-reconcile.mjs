@@ -995,9 +995,13 @@ function observeReviewRequestRounds(record, snapshot) {
       delete requests[pr.id];
       continue;
     }
-    if (!previous && pr.state !== 'open') continue;
+    // Older worker state kept the observation in the index without a round counter.
+    const wasAwaiting = previous?.awaiting ??
+      record.pending?.index?.prs?.[pr.id]?.awaitingReview ??
+      record.baseline?.index?.prs?.[pr.id]?.awaitingReview;
+    if (wasAwaiting === undefined && pr.state !== 'open') continue;
     const awaiting = pr.awaitingReview === true;
-    const round = (previous?.round ?? 0) + (previous && !previous.awaiting && awaiting ? 1 : 0);
+    const round = (previous?.round ?? 0) + (wasAwaiting === false && awaiting ? 1 : 0);
     requests[pr.id] = { awaiting, round };
     if (awaiting && round)
       for (const key of [pr.key, ...(pr.aliases ?? [])]) active.set(key, round);
@@ -1022,10 +1026,10 @@ export async function reconcileAutopilot({
   const snapshot = await collect(record.terminalReviews);
   const checked = now();
   const at = new Date(checked).toISOString();
+  const requestRounds = auditFingerprint === undefined ? observeReviewRequestRounds(record, snapshot) : undefined;
   if (scope?.unresolvedDispatchCount > 0) {
     let followups;
     if (auditFingerprint === undefined) {
-      const requestRounds = observeReviewRequestRounds(record, snapshot);
       const boardPending = reconcileBoardReviews(scope, record, snapshot, Date.parse(scope.boardAcknowledgedAt), checked);
       const index = indexFacts(snapshot.facts);
       const baseline = record.baseline?.index?.workspaces ? record.baseline : record.incompleteBaseline;
@@ -1088,8 +1092,6 @@ export async function reconcileAutopilot({
     };
   }
   const bound = scope?.acknowledgedFingerprint;
-  if (record.reviewRequestRounds)
-    observeReviewRequestRounds(record, snapshot);
   delete record.incompleteBaseline;
   const pending = record.pending;
   const acknowledged = Date.parse(acknowledgedAt);
