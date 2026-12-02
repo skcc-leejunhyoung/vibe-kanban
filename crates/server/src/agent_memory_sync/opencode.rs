@@ -349,6 +349,38 @@ fn apply_guard(
     Ok(())
 }
 
+fn exclude_user_global_topics(
+    authored: &mut Vec<Topic>,
+    shared: &mut Vec<Topic>,
+    guards: &[AgentMemoryMutation],
+) -> anyhow::Result<()> {
+    for guard in guards {
+        let mut exclusion = guard.clone();
+        exclusion.operation = AgentMemoryMutationOperation::Delete;
+        let marker_prefix = format!("{MARKER_PREFIX}{} generation:", guard.memory_id);
+        // Use the same removal logic as repository deletes, with every known
+        // version of the global text excluded from the repository projection.
+        exclusion.prior_match_texts = guard
+            .obsolete_texts()
+            .chain(guard.replacement_text.as_deref())
+            .flat_map(|text| {
+                let text = without_correction_marker(text, &marker_prefix);
+                let text = text.trim_end();
+                let mut targets = vec![text.to_string()];
+                if text.starts_with("## ")
+                    && let Ok(parts) = topics(text)
+                {
+                    targets.extend(parts.iter().map(Topic::section));
+                }
+                targets.into_iter().filter(|target| !target.is_empty())
+            })
+            .collect();
+        exclusion.replacement_text = None;
+        apply_guard(authored, shared, &exclusion)?;
+    }
+    Ok(())
+}
+
 fn checked_path(root: &Path, skill: &str, create: bool) -> anyhow::Result<PathBuf> {
     let mut path = root.to_path_buf();
     for relative in [".opencode", "skills", skill] {
@@ -584,7 +616,7 @@ pub(super) async fn sync(
         skill_body(&raw.replace("\r\n", "\n"), IMPORTED_HEADER, &binding)?;
     }
     ensure_git_excludes_memory(&repo.path)?;
-    let previous = client
+    let mut previous = client
         .agent_memory_snapshot(host, AGENT, SCOPE, Some(key))
         .await?
         .as_ref()
@@ -611,6 +643,13 @@ pub(super) async fn sync(
     for snapshot in &sources {
         shared.extend(snapshot_topics(snapshot, key)?);
     }
+    let global_guards = repository_global_exclusions(&client, host).await?;
+    exclude_user_global_topics(&mut previous, &mut Vec::new(), &global_guards)?;
+    exclude_user_global_topics(&mut authored, &mut shared, &global_guards)?;
+    // Local edits can create repository guards, so check both sides of that
+    // comparison before any mutation payload leaves this host.
+    validate_global_scope_isolation(&render(&previous), &global_guards)?;
+    validate_global_scope_isolation(&render(&authored), &global_guards)?;
     let pending = client
         .agent_memory_inbox(host, AGENT, SCOPE, Some(key))
         .await?
@@ -657,6 +696,12 @@ pub(super) async fn sync(
         snapshot.push('\n');
     }
     validate_snapshot_scope(&snapshot, key, AGENT)?;
+    validate_global_scope_isolation(&authored_body, &global_guards)?;
+    validate_global_scope_isolation(&imported, &global_guards)?;
+    anyhow::ensure!(
+        utils::markdown::fences_closed(&imported),
+        "OpenCode imported repository memory contains an unclosed code fence"
+    );
     anyhow::ensure!(
         snapshot.len() <= MAX_SNAPSHOT_BYTES,
         "agent memory snapshot exceeds 256 KiB"
@@ -852,6 +897,43 @@ mod tests {
             validate_mutation_result_basic(&[update], &result)[0].status,
             AgentMemoryReceiptStatus::Accepted
         );
+    }
+
+    #[test]
+    fn global_exclusions_remove_marked_sections_and_keep_unrelated_repository_text() {
+        let memory_id = Uuid::new_v4();
+        let replacement = "## Global note\n\nCross-project instruction";
+        let mut global = guard(CreateAgentMemoryMutationRequest {
+            memory_id: Some(memory_id),
+            expected_generation: None,
+            operation: AgentMemoryMutationOperation::Update,
+            scope: AgentMemoryScope::UserGlobal,
+            scope_key: None,
+            match_text: "Previous global instruction".to_string(),
+            replacement_text: Some(format!(
+                "{replacement}\n\n{MARKER_PREFIX}{memory_id} generation:1]"
+            )),
+        });
+        global
+            .prior_match_texts
+            .push("Older global instruction".to_string());
+        let mut authored =
+            topics("## Local build\n\nKeep this test command.\nPrevious global instruction\n")
+                .unwrap();
+        let mut shared = topics(&format!(
+            "{replacement}\n\n{MARKER_PREFIX}{memory_id} generation:1]\n\n## Stale\n\nOlder global instruction\n\n## Review\n\nKeep the review checklist.\n"
+        )).unwrap();
+        let guards = &[global];
+        exclude_user_global_topics(&mut authored, &mut shared, guards).unwrap();
+        let projected = format!("{}{}", render(&authored), render(&shared));
+        validate_global_scope_isolation(&projected, guards).unwrap();
+        assert_eq!(authored.len(), 1);
+        assert_eq!(shared.len(), 1);
+        assert!(projected.contains("Keep this test command."));
+        assert!(projected.contains("Keep the review checklist."));
+        let mut unmarked = topics(replacement).unwrap();
+        exclude_user_global_topics(&mut Vec::new(), &mut unmarked, guards).unwrap();
+        assert!(unmarked.is_empty());
     }
 
     fn guard(request: CreateAgentMemoryMutationRequest) -> AgentMemoryMutation {
