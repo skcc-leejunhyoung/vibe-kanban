@@ -998,23 +998,46 @@ export async function reconcileAutopilot({
   if (auditFingerprint !== undefined && auditFingerprint !== record.pending?.fingerprint)
     return { status: 'stale' };
   const snapshot = await collect(record.terminalReviews);
+  const checked = now();
+  const at = new Date(checked).toISOString();
   if (scope?.unresolvedDispatchCount > 0) {
-    // Reuse verified terminal PRs without turning a partial collection into an acknowledgeable baseline.
-    if (auditFingerprint === undefined && snapshot.terminalReviews) {
-      record.terminalReviews = snapshot.terminalReviews;
+    let followups;
+    if (auditFingerprint === undefined) {
+      const boardPending = reconcileBoardReviews(scope, record, snapshot, Date.parse(scope.boardAcknowledgedAt), checked);
+      const index = indexFacts(snapshot.facts);
+      const baseline = record.baseline?.index?.workspaces ? record.baseline : record.incompleteBaseline;
+      if (!baseline && index) {
+        // Keep this comparison point until a complete poll. Retrying the same observation
+        // still reports its followups if the host did not receive or record them.
+        const prs = Object.fromEntries(Object.entries(index.prs).filter(([, pr]) => !pr.awaitingReview));
+        record.incompleteBaseline = { index: { ...index, prs } };
+      }
+      const changes = reconciliationChanges(baseline ?? record.incompleteBaseline, index, snapshot);
+      const boardKeys = new Set(boardPending.map(({ key }) => key));
+      // A missing PR in this scope may be an unresolved dispatch, so do not report its removal.
+      followups = [
+        ...boardPending.map((item) => ({ kind: 'board-review', version: sha(['board-review', item.key, item.fingerprint]), after: item })),
+        ...(snapshot.dueResumes ?? []).map((resume) => ({ kind: 'resume', version: sha(['resume', resume]), after: resume })),
+        ...(changes?.checks ?? []).filter(({ kind, before, after }) =>
+          after && (kind === 'issue' || (kind === 'pr' && (after.state === 'open' || before?.state === 'open') &&
+            ![after.key, ...after.aliases].some((key) => boardKeys.has(key))))),
+      ];
+      if (snapshot.terminalReviews) record.terminalReviews = snapshot.terminalReviews;
       await persist();
     }
     return {
       status: 'incomplete',
       reason: 'dispatch_identity_unresolved',
       unresolvedDispatchCount: scope.unresolvedDispatchCount,
+      checkedAt: at,
+      registryHash: snapshot.facts?.registryHash,
+      coverage: snapshot.facts?.coverage,
       counts: snapshot.counts,
       checkedTracked: snapshot.checkedTracked,
       githubReads: snapshot.githubReads,
+      followups,
     };
   }
-  const checked = now();
-  const at = new Date(checked).toISOString();
   if (auditFingerprint !== undefined) {
     const matching = auditFingerprint === snapshot.fingerprint;
     return {
@@ -1029,6 +1052,7 @@ export async function reconcileAutopilot({
     };
   }
   const bound = scope?.acknowledgedFingerprint;
+  delete record.incompleteBaseline;
   const pending = record.pending;
   const acknowledged = Date.parse(acknowledgedAt);
   const boardAcknowledged = Date.parse(scope?.boardAcknowledgedAt ?? acknowledgedAt);

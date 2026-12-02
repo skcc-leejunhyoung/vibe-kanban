@@ -10,9 +10,11 @@ import os
 import re
 import runpy
 import shlex
+import stat
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 PR_URL = re.compile(r'https://github\.com/([^/]+/[^/]+)/pull/(\d+)')
@@ -26,6 +28,7 @@ UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I)
 AGENT_AUDIT_INTERVAL = dt.timedelta(hours=2)
 PARTIAL_MAX_AGE = dt.timedelta(minutes=30)
 READ_REPOSITORY_LIMIT = 16   # the worker's cap on read-only repositories
+LAUNCHER_MARKER = '# ap-system-one managed launcher'
 
 
 def rows(value):
@@ -69,29 +72,36 @@ def dispatch_repositories(requests, reviews, heads, config):
         number = str(row['pr']).lstrip('#')
         session, head = row.get('session'), row.get('head')
         group = (session.lower(), number) if isinstance(session, str) and UUID.fullmatch(session) else None
-        explicit = next((row[field] for field in ('repo', 'repository', 'auto_repo') if row.get(field)), None)
-        candidates = by_session_pr.get(group, set())
-        if isinstance(head, str):
-            candidates = candidates | by_head.get((number, head.lower()), set())
+        explicit = [row[field] for field in ('repo', 'repository') if row.get(field)] or (
+            [row['auto_repo']] if row.get('auto_repo') else [])
+        hint = DISPATCH_REF.match(key)
+        hint = hint[1].lower() if hint and hint[2] == number else None
+        qualified = canonical(hint) if hint and '/' in hint else None
+        linked = by_session_pr.get(group, set())
         if explicit:
-            candidates = {canonical(explicit)} if isinstance(explicit, str) and REPOSITORY.fullmatch(explicit) else set()
+            candidates = {canonical(repo) for repo in explicit} if all(
+                isinstance(repo, str) and REPOSITORY.fullmatch(repo) for repo in explicit) else set()
+        elif linked:
+            candidates = linked
+        else:
+            # A shared commit can be the head of the same PR number in another repository.
+            candidates = {qualified} if qualified and isinstance(head, str) and (
+                qualified in by_head.get((number, head.lower()), set())) else set()
         if not PR_NUMBER.fullmatch(str(row['pr'])):
             candidates = set()
-        evidence[key] = (group, candidates, explicit)
-        if group:
+        evidence[key] = (group, candidates, explicit or linked, hint, qualified)
+        if group and (not qualified or qualified in candidates):
             anchors.setdefault(group, set()).update(candidates)
 
     resolved, unresolved = {}, {}
     for key, row in requests.items():
-        group, candidates, explicit = evidence[key]
-        if not explicit and not candidates and group and (hint := DISPATCH_REF.match(key)) and hint[2] == group[1]:
-            supported = anchors[group]
-            # A legacy key is only a hint. A verified row in the same session and PR must corroborate it.
-            if len(supported) == 1:
-                repo = next(iter(supported))
-                if canonical(hint[1]) == repo or hint[1].lower() == repo.split('/')[1]:
-                    candidates = supported
-        if len(candidates) == 1:
+        group, candidates, direct, hint, qualified = evidence[key]
+        supported = anchors.get(group, set())
+        if not direct and not candidates and hint and len(supported) == 1:
+            repo = next(iter(supported))
+            if qualified == repo or hint == repo.split('/')[1]:
+                candidates = {repo}
+        if len(candidates) == 1 and (not qualified or qualified in candidates):
             resolved[key] = {**row, 'repo': next(iter(candidates))}
         else:
             unresolved[key] = row
@@ -750,13 +760,39 @@ def checkpoint_partial(ap, config, input_path, result_path):
     return write_checkpoint(ap, config, 'reconcile-partial-', evidence, task)
 
 
+def record_incomplete_followups(ap, config, report):
+    followups = report.get('followups')
+    if not isinstance(followups, list) or any(
+            not isinstance(row, dict) or row.get('kind') not in ('board-review', 'resume', 'pr', 'issue')
+            or not isinstance(row.get('after'), dict) or not SHA256.fullmatch(str(row.get('version', '')))
+            for row in followups):
+        raise ValueError('검증된 후속 항목 형식이 일치하지 않음')
+    if not followups:
+        return 0
+    with ap['locked'](ap['INBOX']):
+        box = ap['load'](ap['INBOX'], {'cursor': {}, 'items': {}})
+        items = box['items']
+        new = {'reconcile-incomplete:' + row['version']: row for row in followups
+               if 'reconcile-incomplete:' + row['version'] not in items}
+        if not new:
+            return 0
+        path = write_evidence(evidence_folder(ap, config), 'verified-followups-', new)
+        now = ap['now']().isoformat()
+        for key, row in new.items():
+            items[key] = {'key': key, 'kind': 'reconcile.incomplete', 'status': 'open',
+                          'title': '정기 대조에서 검증된 후속 확인',
+                          'reason': f'{row["kind"]} 최신 상태를 확인해 이 항목만 처리한다. 증거 {path}의 {key}.',
+                          'created_at': now, 'due_at': now, 'notif_ids': [], 'sources': ['system-one']}
+        ap['save'](ap['INBOX'], box)
+        return len(new)
+
+
 def install(ap, config, entrypoint=None):
     original = ap['periodic_gate']
     install_periodic_collection(ap)
     board_only_evidence = None
     partial_evidence = None
     full_plan = full_evidence = None
-    unresolved_dispatches = 0
 
     def can_bind_checkpoint():
         return entrypoint and 'board_snapshot' in ap and 'periodic_active' in ap
@@ -776,6 +812,7 @@ def install(ap, config, entrypoint=None):
                           ap['now']() - reviewed_at < AGENT_AUDIT_INTERVAL)
 
     budget_key = 'reconciliation_github_budget'
+    incomplete_poll_key = 'reconciliation_incomplete_poll'
 
     def budget_deferred(report):
         return {'status': 'deferred', 'source': 'code', 'reason': report.get('reason'),
@@ -798,8 +835,8 @@ def install(ap, config, entrypoint=None):
         partial_evidence = write_evidence(evidence_folder(ap, config), 'partial-', plan)
         return 'partial:' + ','.join(sorted({row['kind'] for row in plan['checks']}))
 
-    def quiet_checkpoint(due):
-        nonlocal board_only_evidence, full_plan, unresolved_dispatches
+    def quiet_checkpoint(due, rest):
+        nonlocal board_only_evidence, full_plan
         if manual_delegation_open():
             return None, 'existing_delegation'
         state_path = ap.get('GATE_STATE')
@@ -811,30 +848,47 @@ def install(ap, config, entrypoint=None):
             return (rest, budget_deferred(cached)), None
         schedule = ap['load'](ap['SCHED'], {})
         scope = registry(ap, config, schedule=schedule)
-        proof = checkpoint_proof(ap, schedule=schedule)
-        if proof is None:
+        unresolved = scope.get('unresolvedDispatchCount', 0)
+        if unresolved:
+            scope_version = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+            prior = ap['load'](state_path, {}).get(incomplete_poll_key, {}) if state_path else {}
+            retry = prior.get('retryAt')
+            if prior.get('scope') == scope_version and type(retry) is int and current < retry <= current + 1800:
+                return (rest, {'status': 'incomplete', 'source': 'code', 'reason': 'dispatch_identity_unresolved',
+                               'unresolved_dispatches': unresolved, 'retryAt': retry}), None
+        try:
+            proof = checkpoint_proof(ap, schedule=schedule)
+        except OSError:
+            if not unresolved:
+                raise
+            proof = None
+        if proof is None and not unresolved:
             return None, 'missing_scope_proof'
-        evidence, acknowledged = proof
+        evidence, acknowledged = proof or ({}, None)
         coverage = evidence.get('coverage')
-        if not matches_coverage(scope, coverage) or not checkpoint_counts_match(evidence, coverage):
+        compatible = matches_coverage(scope, coverage) and checkpoint_counts_match(evidence, coverage)
+        if not compatible and not unresolved:
             return None, 'scope_mismatch'
-        reviewed_at = ap['parse'](evidence['agentReviewedAt']) if 'agentReviewedAt' in evidence else acknowledged
-        if not reviewed_at or not reviewed_at <= acknowledged <= ap['now']():
-            return None, 'invalid_agent_review_time'
-        audit_due = ap['now']() - reviewed_at >= AGENT_AUDIT_INTERVAL
-        if audit_due and not can_bind_checkpoint():
-            return None, 'scope_audit_due'
-        if not audit_due and identity_recheck_due(ap, reviewed_at):
-            return None, 'identity_recheck_due'
-        request = {**scope, 'boardAcknowledgedAt': acknowledged.isoformat(),
-                   'boardResolutions': [row for row in rows(evidence.get('boardResolutions')) if isinstance(row, dict)]}
-        if entrypoint:
-            request['includeAuditSnapshot'] = True
-        if audit_due:
-            request['auditDue'] = True
-        if evidence.get('acknowledgedFingerprint') and not scope.get('unresolvedDispatchCount'):
-            request.update(acknowledgedAt=acknowledged.isoformat(),
-                           acknowledgedFingerprint=evidence['acknowledgedFingerprint'])
+        request = dict(scope)
+        if compatible and acknowledged <= ap['now']():
+            request.update(boardAcknowledgedAt=acknowledged.isoformat(),
+                           boardResolutions=[row for row in rows(evidence.get('boardResolutions')) if isinstance(row, dict)])
+        if not unresolved:
+            reviewed_at = ap['parse'](evidence['agentReviewedAt']) if 'agentReviewedAt' in evidence else acknowledged
+            if not reviewed_at or not reviewed_at <= acknowledged <= ap['now']():
+                return None, 'invalid_agent_review_time'
+            audit_due = ap['now']() - reviewed_at >= AGENT_AUDIT_INTERVAL
+            if audit_due and not can_bind_checkpoint():
+                return None, 'scope_audit_due'
+            if not audit_due and identity_recheck_due(ap, reviewed_at):
+                return None, 'identity_recheck_due'
+            if entrypoint:
+                request['includeAuditSnapshot'] = True
+            if audit_due:
+                request['auditDue'] = True
+            if evidence.get('acknowledgedFingerprint'):
+                request.update(acknowledgedAt=acknowledged.isoformat(),
+                               acknowledgedFingerprint=evidence['acknowledgedFingerprint'])
         report = ap['api']('/api/automation/autopilot/reconcile', request, timeout=110)
         if isinstance(report, dict) and report.get('status') == 'deferred':
             # The GitHub budget is below the reserve; a delegated agent would spend
@@ -851,9 +905,32 @@ def install(ap, config, entrypoint=None):
                 except OSError:
                     pass  # A local cache failure must not trigger an agent on the same budget.
             return (rest, budget_deferred(report)), None
-        if scope.get('unresolvedDispatchCount') and isinstance(report, dict) and report.get('status') in ('ok', 'incomplete'):
-            unresolved_dispatches = scope['unresolvedDispatchCount']
-            return None, 'dispatch_identity_unresolved'
+        if unresolved:
+            result = {'status': 'incomplete', 'source': 'code', 'reason': 'dispatch_identity_unresolved',
+                      'unresolved_dispatches': unresolved}
+            if (not isinstance(report, dict) or report.get('status') != 'incomplete'
+                    or report.get('unresolvedDispatchCount') != unresolved
+                    or report.get('registryHash') != scope['registryHash'] or report.get('checkedTracked') != scope['tracked']
+                    or not matches_coverage(scope, report.get('coverage'))
+                    or set(report['coverage']['repositories']) != set(scope['discoveryRepositories'])):
+                return (rest, {**result, 'reason': 'incomplete_followups_unavailable'}), None
+            try:
+                if registry(ap, config) != scope:
+                    return (rest, {**result, 'reason': 'admission_changed'}), None
+                opened = record_incomplete_followups(ap, config, report)
+            except (KeyError, TypeError, ValueError, OSError):
+                return (rest, {**result, 'reason': 'incomplete_followups_unavailable'}), None
+            retry = int(ap['now']().timestamp()) + 1800
+            if state_path:
+                try:
+                    state = ap['load'](state_path, {})
+                    state[incomplete_poll_key] = {'scope': scope_version, 'retryAt': retry}
+                    ap['save'](state_path, state)
+                except OSError:
+                    pass  # The inbox keys already prevent duplicate followups.
+            if opened:
+                rest.append(f'장부 정기 대조 후속 {opened}건: 기존 장부에서 검증된 항목만 처리')
+            return (rest, {**result, 'followups_opened': opened, 'counts': report.get('counts'), 'retryAt': retry}), None
         if not isinstance(report, dict) or report.get('status') != 'ok':
             return None, 'source_unavailable'
         counts = report.get('counts', {})
@@ -941,13 +1018,13 @@ def install(ap, config, entrypoint=None):
         return (rest, {'status': 'handled', 'source': 'code', 'evidence': path, 'counts': counts}), None
 
     def periodic(due, dry=False):
-        nonlocal board_only_evidence, partial_evidence, full_plan, full_evidence, unresolved_dispatches
+        nonlocal board_only_evidence, partial_evidence, full_plan, full_evidence
         rest, decision = original(due, dry=True)
         if dry:
             return rest, decision
         if decision and decision.get('status') == 'would_delegate':
             try:
-                handled, reason = quiet_checkpoint(due)
+                handled, reason = quiet_checkpoint(due, rest)
             except Exception:
                 handled, reason = None, 'reconciliation_unavailable'
             if handled is not None:
@@ -960,8 +1037,6 @@ def install(ap, config, entrypoint=None):
                     except OSError:
                         full_evidence = None
                 rest, result = original(due, dry=False)
-                if unresolved_dispatches and isinstance(result, dict):
-                    result = {**result, 'unresolved_dispatches': unresolved_dispatches}
                 handoff = partial_evidence or full_evidence
                 if board_only_evidence and can_bind_checkpoint():
                     handoff = board_only_evidence
@@ -977,7 +1052,6 @@ def install(ap, config, entrypoint=None):
                 board_only_evidence = None
                 partial_evidence = None
                 full_plan = full_evidence = None
-                unresolved_dispatches = 0
             if isinstance(result, dict):
                 result = {**result, 'system_one_fallback': reason}
             return rest, result
@@ -993,15 +1067,6 @@ def install(ap, config, entrypoint=None):
                                'hosts': config['hosts']}, ensure_ascii=False, separators=(',', ':'))
 
         def periodic_prompt():
-            if unresolved_dispatches:
-                return (
-                    f'정기 대조에서 저장소를 검증할 수 없는 발송 기록 {unresolved_dispatches}건이 분리됐다. '
-                    '정상 참조의 코드 조회는 끝났으므로 전체 목록을 다시 조회하지 않는다. '
-                    '발송 장부, 공식 리뷰 세션·PR 연결과 체크포인트를 대조해 미확정 기록의 저장소 근거를 보고한다. '
-                    'PR 번호만으로 저장소를 추정하거나 기존 발송과 대기 상태를 변경하지 않는다. '
-                    '이번 코드 조회는 일부 범위만 검증했으므로 전체 체크포인트를 작성하지 않는다. '
-                    '최종 응답 첫 줄은 RECONCILE 다음에 status=error, changed=true, summary를 담은 JSON 한 줄이다.'
-                )
             if partial_evidence:
                 command = shlex.join([sys.executable, *entrypoint, 'checkpoint-partial', '--input', partial_evidence])
                 return (
@@ -1135,39 +1200,37 @@ def install_dispatch_tracking(ap, config):
     def command(args):
         if not args.pr:
             return original_command(args)
+        row = {'session': args.session, 'pr': args.pr, 'head': args.head}
+        if args.auto or (args.manual and args.session != ap['autopilot']()['session']):
+            # The installed command validates the explicit PR target before calling guarded_send.
+            row['repo'] = args.repo
+            if args.auto and re.fullmatch(r'[0-9]+', args.pr):
+                row['pr'] = args.pr.lstrip('0')
+        reviews = ap['load'](os.path.join(ap['AP'], 'pr-reviews.json'), {})
+        review_rows = reviews.get('reviews') if isinstance(reviews, dict) else None
+        resolved, _ = dispatch_repositories(
+            {'send': row}, review_rows if isinstance(review_rows, dict) else {}, {}, config)
+        if not resolved:
+            ap['out']({'ok': False, 'error': '대상 PR 저장소를 검증할 수 없음: 공식 리뷰 연결 또는 검증된 --repo 필요'})
+            return 1
+        repository = resolved['send']['repo']
         target = None
 
         def send(session, message, host, **kwargs):
             nonlocal target
             digest = hashlib.sha256(message.strip().encode()).hexdigest()
             key = kwargs.get('key') or hashlib.sha256(f'{host}:{session}:{digest}'.encode()).hexdigest()
-            row = {'session': session, 'pr': kwargs['pr'], 'head': kwargs['head']}
-            # cmd_send has already validated automatic and manual targets before calling guarded_send.
-            if kwargs.get('auto'):
-                row['repo'] = kwargs['auto']['repo']
-            elif kwargs.get('manual') and session != ap['autopilot']()['session']:
-                row['repo'] = args.repo
-            reviews = ap['load'](os.path.join(ap['AP'], 'pr-reviews.json'), {})
-            schedule = ap['load'](ap['SCHED'], {})
-            review_rows = reviews.get('reviews') if isinstance(reviews, dict) else None
-            checkpoint = schedule.get('tracked_reconcile_checkpoint') if isinstance(schedule, dict) else None
-            heads = checkpoint.get('heads') if isinstance(checkpoint, dict) else None
-            resolved, _ = dispatch_repositories(
-                {key: row}, review_rows if isinstance(review_rows, dict) else {},
-                heads if isinstance(heads, dict) else {}, config)
-            if key not in resolved:
-                return {'ok': False, 'error': '대상 PR 저장소를 검증할 수 없음: 공식 리뷰 연결 또는 검증된 --repo 필요'}
-            target = (key, host, digest, resolved[key])
+            target = (key, host, digest, session, kwargs['pr'], kwargs['head'])
             return original_send(session, message, host, **kwargs)
 
         def save(path, value):
             if path == ap['DISPATCH'] and target:
-                key, host, digest, identity = target
+                key, host, digest, session, pr, head = target
                 row = value['requests'].get(key)
-                if row and row.get('host') == host and row.get('prompt_sha') == digest and all(
-                        row.get(field) == identity[field] for field in ('session', 'pr', 'head')):
+                if row and (row.get('host'), row.get('prompt_sha'), row.get('session'),
+                            row.get('pr'), row.get('head')) == (host, digest, session, pr, head):
                     # Keep the identity in the original atomic send/resource-wait write.
-                    row.setdefault('repo', identity['repo'])
+                    row.setdefault('repo', repository)
             return original_save(path, value)
 
         ap['guarded_send'], ap['save'] = send, save
@@ -1230,15 +1293,59 @@ def probe_executor(ap, host, current):
     return {'executor': plan['executor'], 'model_id': plan['model'], 'reasoning_id': plan['reasoning_id']}
 
 
+def original_ap_path(path):
+    with path.open() as stream:
+        stream.readline()
+        managed = stream.readline().strip() == LAUNCHER_MARKER
+    return path.with_name(path.name + '.legacy') if managed else path
+
+
+def install_launcher(path, config):
+    if not path.is_file() or path.is_symlink():
+        raise ValueError('ap 실행 파일 경로가 필요함')
+    legacy = path.with_name(path.name + '.legacy')
+    if original_ap_path(path) == path:
+        try:
+            os.link(path, legacy)
+        except FileExistsError:
+            if legacy.is_symlink() or not path.samefile(legacy):
+                raise ValueError('기존 ap 백업과 충돌함')
+    if not legacy.is_file() or legacy.is_symlink():
+        raise ValueError('기존 ap 백업이 없음')
+    arguments = ['-I', os.path.abspath(__file__), '--ap', str(legacy), '--config', str(config)]
+    mode = stat.S_IMODE(path.stat().st_mode)
+    handle, temp = tempfile.mkstemp(prefix='.ap-launcher-', dir=path.parent)
+    try:
+        with os.fdopen(handle, 'w') as stream:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(f'#!/usr/bin/env python3\n{LAUNCHER_MARKER}\n'
+                         f'import os, sys\nos.execv(sys.executable, [sys.executable, *{arguments!r}, *sys.argv[1:]])\n')
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--ap', required=True)
     parser.add_argument('--config', required=True)
+    parser.add_argument('--install-launcher', action='store_true')
     parser.add_argument('arguments', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     with open(args.config) as stream:
         config = json.load(stream)
-    namespace = runpy.run_path(os.path.abspath(args.ap), run_name='ap_system_one')
+    path = Path(args.ap).absolute()
+    if args.install_launcher:
+        if args.arguments or config.get('enabled') is not True:
+            parser.error('--install-launcher needs an enabled config and no subcommand')
+        try:
+            install_launcher(path, Path(args.config).absolute())
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        return 0
+    args.ap = str(original_ap_path(path))
+    namespace = runpy.run_path(args.ap, run_name='ap_system_one')
     ap = namespace['periodic_gate'].__globals__
     host = config.get('executorPolicyHost')
     command = next(iter(args.arguments), None)
@@ -1257,6 +1364,9 @@ def main():
             '--config', os.path.abspath(args.config),
         ])
     if config.get('enabled') is True:
+        if command == 'checkpoint' and registry(ap, config).get('unresolvedDispatchCount'):
+            ap['out']({'ok': False, 'error': '저장소 미확정 발송 기록이 남아 있어 대조 체크포인트를 확정할 수 없음'})
+            return 1
         if command in ('checkpoint-partial', 'checkpoint-full', 'checkpoint-board'):
             partial = command == 'checkpoint-partial'
             board_only = command == 'checkpoint-board'

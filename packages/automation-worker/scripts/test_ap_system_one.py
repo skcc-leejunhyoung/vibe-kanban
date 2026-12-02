@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import importlib.util
@@ -28,10 +29,12 @@ class DispatchTrackingTests(unittest.TestCase):
         related = {'host': 'machine', 'session': session, 'pr': '27', 'head': head, 'prompt_sha': digest}
         saves = []
         sends = []
+        errors = []
         status = 'sending'
         review = {}
         ap = {'AP': 'state', 'DISPATCH': 'dispatch', 'SCHED': 'schedule',
-              'load': lambda _, default: {'reviews': review}, 'autopilot': lambda: {'session': 'autopilot'}}
+              'load': lambda _, default: {'reviews': review}, 'autopilot': lambda: {'session': 'autopilot'},
+              'out': errors.append}
 
         def write_dispatch(status):
             ap['save']('dispatch', {'requests': {
@@ -58,7 +61,8 @@ class DispatchTrackingTests(unittest.TestCase):
         save = lambda path, value: saves.append(value['requests'])
         ap.update(cmd_send=cmd_send, guarded_send=guarded_send, save=save)
         adapter.install_dispatch_tracking(ap, {})
-        args = SimpleNamespace(pr='27', manual='synthetic reason', repo=repo, dry_run=False)
+        args = SimpleNamespace(pr='27', head=head, session=session, auto=None,
+                               manual='synthetic reason', repo=repo, dry_run=False)
         self.assertTrue(ap['cmd_send'](args)['ok'])
         self.assertEqual(saves[-1][key]['repo'], repo)
         self.assertNotIn('repo', saves[-1]['unrelated'])
@@ -66,7 +70,8 @@ class DispatchTrackingTests(unittest.TestCase):
         ap['cmd_send'](args)
         self.assertEqual(saves[-1][key]['repo'], repo)
         args.manual = None
-        self.assertIn('저장소', ap['cmd_send'](args)['error'])
+        self.assertEqual(ap['cmd_send'](args), 1)
+        self.assertIn('저장소', errors[-1]['error'])
         self.assertEqual(len(sends), 2)
         review[f'{repo}#27'] = {'session_id': session}
         status = 'sending'
@@ -77,6 +82,46 @@ class DispatchTrackingTests(unittest.TestCase):
         self.assertEqual(len(saves), 3)
         self.assertIs(ap['guarded_send'], guarded_send)
         self.assertIs(ap['save'], save)
+
+    def test_launcher_routes_direct_send_and_existing_adapter_gate(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get('VK_SCRATCH_DIR') or None) as folder:
+            path = Path(folder, 'ap')
+            config = Path(folder, 'config.json')
+            config.write_text(json.dumps({'enabled': True, 'hosts': ['synthetic'],
+                                          'defaultRepository': 'synthetic/widgets'}))
+            original = """#!/usr/bin/env python3
+import argparse, json, sys
+AP = '.'
+DISPATCH = 'dispatch'
+def load(path, default): return default
+def save(path, value): print(json.dumps(value))
+def out(value): print(json.dumps(value))
+def autopilot(): return {'session': 'synthetic'}
+def guarded_send(session, message, host, **kwargs):
+    import hashlib
+    row = {'host': host, 'session': session, 'pr': kwargs['pr'], 'head': kwargs['head'],
+           'prompt_sha': hashlib.sha256(message.encode()).hexdigest(), 'status': 'sending'}
+    save(DISPATCH, {'requests': {kwargs['key']: row}})
+def cmd_send(args):
+    guarded_send(args.session, 'synthetic', 'host', pr=args.pr, head=args.head, key='synthetic')
+def periodic_gate(due, dry=False): return due, None
+def main():
+    if sys.argv[1:] == ['gate']:
+        print(json.dumps(['gate']))
+    else:
+        cmd_send(argparse.Namespace(pr='27', session='target', head='a'*40, auto='ci',
+                                    manual=None, repo='synthetic/widgets'))
+    return 0
+"""
+            path.write_text(original)
+            path.chmod(0o755)
+            command = [sys.executable, spec.origin, '--ap', str(path), '--config', str(config)]
+            for _ in range(2):
+                subprocess.run([*command, '--install-launcher'], capture_output=True, check=True)
+            self.assertEqual(path.with_name('ap.legacy').read_text(), original)
+            sending = subprocess.check_output([str(path), 'send'], text=True)
+            self.assertEqual(json.loads(sending)['requests']['synthetic']['repo'], 'synthetic/widgets')
+            self.assertEqual(json.loads(subprocess.check_output([*command, 'gate'], text=True)), ['gate'])
 
 
 class AutopilotExecutorTests(unittest.TestCase):
@@ -850,7 +895,13 @@ class PeriodicTests(unittest.TestCase):
             'synthetic/gadgets#20': {'session_id': other_session},
         }
         values[os.path.join(self.folder, 'pr-reviews.json')] = {'reviews': reviews}
-        self.assertEqual(gate(['periodic due'])[1]['system_one_fallback'], 'dispatch_identity_unresolved')
+        def incomplete(path, body, **kwargs):
+            calls.append(('request', body))
+            return {'status': 'incomplete', 'unresolvedDispatchCount': body['unresolvedDispatchCount'],
+                    'registryHash': body['registryHash'], 'checkedTracked': body['tracked'],
+                    'coverage': values[os.path.join(self.folder, 'official-evidence.json')]['coverage'], 'followups': []}
+        self.ap['api'] = incomplete
+        self.assertEqual(gate(['periodic due'])[1]['reason'], 'dispatch_identity_unresolved')
         request, = [body for name, body in calls if name == 'request']
         self.assertEqual(set(request['registryIndex']['byPr']), {
             'synthetic/gadgets#17', 'synthetic/widgets#19',
@@ -861,13 +912,13 @@ class PeriodicTests(unittest.TestCase):
         self.assertEqual(request['unresolvedDispatchCount'], 1)
         self.assertEqual(request['watchSessions'], [session, other_session])
         self.assertFalse(any(name == 'checkpoint' for name, _ in calls))
-        self.assertTrue(any(name == 'prompt' and '1건' in value for name, value in calls))
+        self.assertFalse(any(name == 'prompt' for name, _ in calls))
         with self.assertRaisesRegex(ValueError, '저장소 미확정'):
             adapter.write_checkpoint(self.ap, self.config, 'synthetic', {}, None)
         self.assertNotIn('repo', original)
         reviews['synthetic/widgets#17'] = {'session_id': session}
         result = gate(['periodic due'])[1]
-        self.assertEqual(result['system_one_fallback'], 'dispatch_identity_unresolved')
+        self.assertEqual(result['reason'], 'dispatch_identity_unresolved')
         self.assertEqual(result['unresolved_dispatches'], 2)
 
     def test_checkpoint_head_and_corroborated_legacy_key_recover_dispatch_repository(self):
@@ -877,9 +928,9 @@ class PeriodicTests(unittest.TestCase):
         url = 'https://github.com/synthetic/gadgets/pull/27'
         values['schedule']['tracked_reconcile_checkpoint'] = {'heads': {url: {'headRefOid': head}}}
         records = {
-            'gadgets#27-current': {'pr': 27, 'session': session, 'head': head.upper()},
+            'synthetic/gadgets#27-current': {'pr': 27, 'session': session, 'head': head.upper()},
             'gadgets#27-old': {'pr': 27, 'session': session, 'head': previous},
-            'widgets#27-old': {'pr': 27, 'session': session, 'head': previous},
+            'synthetic/widgets#27-other': {'pr': 27, 'session': session, 'head': head},
             'unqualified': {'pr': 27, 'session': session, 'head': previous},
             'different': {'pr': 28, 'session': session, 'head': head},
         }
@@ -890,7 +941,41 @@ class PeriodicTests(unittest.TestCase):
         self.assertEqual(set(scope['registryIndex']['byPr']), {'synthetic/gadgets#27'})
         self.assertTrue(all('repo' not in row for row in records.values()))
         values['schedule']['tracked_reconcile_checkpoint']['heads']['https://github.com/synthetic/widgets/pull/27'] = {'headRefOid': head}
-        self.assertEqual(adapter.registry(self.ap, self.config)['unresolvedDispatchCount'], 5)
+        scope = adapter.registry(self.ap, self.config)
+        self.assertEqual(scope['unresolvedDispatchCount'], 3)
+        self.assertEqual(set(scope['registryIndex']['byPr']), {'synthetic/gadgets#27', 'synthetic/widgets#27'})
+
+    def test_incomplete_observation_opens_known_followups_once_without_a_checkpoint(self):
+        gate, calls, values = self.fixture(prompt=True)
+        values['inbox'] = {'items': {}}
+        values['dispatch']['requests']['unknown'] = {'pr': 27}
+        self.ap.update(GATE_STATE='gate', locked=lambda _: contextlib.nullcontext(),
+                       save=lambda path, record: values.update({path: record}))
+        evidence = values[os.path.join(self.folder, 'official-evidence.json')]
+        clock = self.ap['now']()
+        self.ap['now'] = lambda: clock
+        items = [{'kind': 'resume', 'version': 'a' * 64, 'after': {'id': 'synthetic-resume'}},
+                 {'kind': 'board-review', 'version': 'b' * 64, 'after': {'key': 'synthetic/widgets#7'}}]
+        def report(_, body, **kwargs):
+            calls.append(('request', body))
+            return {'status': 'incomplete', 'unresolvedDispatchCount': 1, 'followups': list(items),
+                    'registryHash': body['registryHash'], 'checkedTracked': body['tracked'],
+                    'coverage': evidence['coverage']}
+        self.ap['api'] = report
+        rest, first = gate(['periodic due'])
+        self.assertEqual(first['followups_opened'], 2)
+        self.assertIn('후속 2건', rest[-1])
+        clock += dt.timedelta(minutes=16)
+        _, early = gate(['periodic due'])
+        self.assertEqual(early['reason'], 'dispatch_identity_unresolved')
+        self.assertEqual(len([event for event, _ in calls if event == 'request']), 1)
+        clock += dt.timedelta(minutes=15)
+        self.assertEqual(gate(['periodic due'])[1]['followups_opened'], 0)
+        items.append({'kind': 'resume', 'version': 'c' * 64, 'after': {'id': 'synthetic-resume-2'}})
+        clock += dt.timedelta(minutes=30)
+        self.assertEqual(gate(['periodic due'])[1]['followups_opened'], 1)
+        self.assertEqual(len(values['inbox']['items']), 3)
+        self.assertFalse(any(name in ('prompt', 'checkpoint') for name, _ in calls))
 
     def test_one_agent_checkpoint_establishes_a_quiet_baseline(self):
         _, _, values = self.fixture()

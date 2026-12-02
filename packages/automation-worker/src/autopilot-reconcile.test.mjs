@@ -1087,14 +1087,15 @@ test('unresolved dispatches let known PRs be read and cached without acknowledgi
   h.scope = { ...scope, unresolvedDispatchCount: 3 };
   const pending = { fingerprint: 'a'.repeat(64), at: '2002-03-04T00:00:00Z', index: {} };
   const baseline = { fingerprint: 'b'.repeat(64) };
-  const boardPending = { 'synthetic/widgets#7': { key: 'synthetic/widgets#7' } };
+  const boardPending = { 'synthetic/widgets#7': { key: 'synthetic/widgets#7', head, fingerprint: 'd'.repeat(64) } };
   const record = { baseline, pending, boardPending };
+  const resume = { id: 'synthetic-resume', sessionId: 'synthetic-session' };
   const options = {
     scope: { ...h.scope, acknowledgedFingerprint: pending.fingerprint },
     record,
-    collect: (terminalReviews) => {
+    collect: async (terminalReviews) => {
       h.terminalReviews = terminalReviews;
-      return h.collect();
+      return { ...await h.collect(), dueResumes: [resume] };
     },
     acknowledgedAt: pending.at,
     now: () => Date.parse('2002-03-04T00:01:00Z'),
@@ -1108,18 +1109,42 @@ test('unresolved dispatches let known PRs be read and cached without acknowledgi
   assert.equal(report.fingerprint, undefined);
   assert.equal(record.pending, pending);
   assert.equal(record.baseline, baseline);
-  assert.equal(record.boardPending, boardPending);
+  assert.deepEqual(record.boardPending, boardPending);
+  assert.deepEqual(report.followups.map(({kind}) => kind), ['board-review', 'resume']);
+  assert.deepEqual(report.followups[1].after, resume);
   assert.ok(Object.keys(record.terminalReviews).length);
   assert.equal(writes, 1);
-  assert.equal((await reconcileAutopilot({
+  const audit = await reconcileAutopilot({
     ...options, scope: { ...h.scope, verifyAuditFingerprint: pending.fingerprint },
-  })).status, 'incomplete');
+  });
+  assert.equal(audit.status, 'incomplete');
+  assert.equal(audit.followups, undefined);
   assert.equal(writes, 1);
   h.scope = scope;
   h.reads.length = 0;
   assert.equal((await reconcileAutopilot({ ...options, scope })).status, 'ok');
   assert.notEqual(record.pending, pending);
   assert.ok(!h.reads.includes('/repos/synthetic/widgets/pulls/7'));
+});
+
+test('incomplete observations report initial review requests and later changes even without a complete baseline', async () => {
+  const h = fixture();
+  h.issueCount = 0;
+  h.discovered = [{ repository: 'synthetic/widgets', number: 7 }];
+  h.scope = { ...scope, unresolvedDispatchCount: 1 };
+  const record = {};
+  const poll = () => reconcileAutopilot({
+    scope: h.scope, record, collect: h.collect, persist: async () => {},
+  });
+  const first = await poll();
+  assert.deepEqual(first.followups.map(({ kind }) => kind), ['pr']);
+  assert.deepEqual((await poll()).followups, first.followups);
+  h.head = 'c'.repeat(40);
+  const changed = await poll();
+  assert.equal(changed.followups[0].after.head, h.head);
+  assert.notEqual(changed.followups[0].version, first.followups[0].version);
+  assert.equal(record.baseline, undefined);
+  assert.equal(record.pending, undefined);
 });
 
 test('board work is isolated only if the other reconciliation facts are unchanged', async () => {

@@ -97,6 +97,18 @@ of the existing scheduler command, rather than adding a second scheduler:
 python3 packages/automation-worker/scripts/ap-system-one.py --ap /path/to/ap --config /path/to/private-config.json gate
 ```
 
+To enable the same validation for tools and prompts that invoke the installed
+`ap send` directly, install the launcher once on that host:
+
+```sh
+python3 packages/automation-worker/scripts/ap-system-one.py --ap /path/to/ap --config /path/to/private-config.json --install-launcher
+```
+
+This preserves the original executable as the sibling `ap.legacy` and
+atomically replaces `ap` with the adapter launcher. The scheduler invocation
+above also recognizes the launcher. Deploy the worker with incomplete-scope
+followup support before switching the host entrypoint.
+
 The private JSON configuration needs `enabled`, `connectorId`,
 `githubConnectorId`, `hosts` (configured native machine IDs), `defaultRepository`
 and optional `tracked` entries containing `repository` and `number`.
@@ -122,12 +134,14 @@ registered PRs from the schedule, board and dispatch ledger. PR sends through
 the enabled adapter save the verified repository in the first normal dispatch
 write, including resource waits. If the repository cannot be verified, the
 adapter asks for a review link or validated explicit repository before sending.
-Legacy rows can be resolved by a review session and PR number, a checkpoint's
-exact PR number and head, or a repository hint corroborated by another resolved
-row for the same session and PR number. Rows without a unique match remain in
-the ledger and keep their sessions watched. The worker reads the rest of the
-scope and reports `dispatch_identity_unresolved` with a count before any
-checkpoint can be acknowledged.
+Legacy rows can be resolved by a review session and PR number or a qualified
+repository key verified against the checkpoint's exact PR number and head.
+A short name can corroborate a resolved row for the same session and PR number.
+Rows without a unique match remain watched. While they remain unresolved, the
+worker reports incomplete coverage and returns verified board, PR, issue and
+due resume followups. The gate records new followups in the existing inbox by
+version and rechecks unchanged incomplete scopes at 30-minute intervals.
+The complete checkpoint remains pending.
 
 The authenticated worker `/api/autopilot/reconcile` endpoint verifies each
 project's tag and reads all review-tagged
