@@ -503,19 +503,29 @@ fn dedup_shared(authored: &[Topic], shared: &mut Vec<Topic>) {
 // The imported skill only projects the inbox. When the combined memory
 // outgrows one skill file, drop whole topics from the tail instead of
 // refusing to sync the repository.
-fn fit_imported(shared: &[Topic], fixed_bytes: usize) -> String {
+fn fit_imported(shared: &[Topic], guards: &[AgentMemoryMutation], fixed_bytes: usize) -> String {
     let all = render(shared);
     let room = MAX_SNAPSHOT_BYTES.saturating_sub(fixed_bytes);
     if all.len() <= room {
         return all;
     }
     let budget = room.saturating_sub(OMISSION_NOTE_BYTES);
-    let sorted = shared
+    let correction_ids = guards
+        .iter()
+        .filter(|guard| guard.operation == AgentMemoryMutationOperation::Update)
+        .map(|guard| guard.memory_id)
+        .collect::<HashSet<_>>();
+    let mut sorted = shared
         .iter()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
+    sorted.sort_by_key(|topic| {
+        !topic
+            .marker()
+            .is_some_and(|(id, _)| correction_ids.contains(&id))
+    });
     // Rendering is ordered and left to right, so a longer prefix is never shorter.
     let (mut kept, mut high) = (0, sorted.len());
     while kept < high {
@@ -638,6 +648,7 @@ pub(super) async fn sync(
     let shared_body = render(&shared);
     let imported = fit_imported(
         &shared,
+        &guards,
         IMPORTED_HEADER.len() + binding.len() + IMPORTED_GUIDANCE.len(),
     );
     let header = snapshot_header(key, AGENT);
@@ -792,18 +803,18 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let fixed = IMPORTED_HEADER.len() + scope_binding(KEY).len() + IMPORTED_GUIDANCE.len();
-        let imported = fit_imported(&shared, fixed);
+        let imported = fit_imported(&shared, &[], fixed);
         assert!(fixed + imported.len() <= MAX_SNAPSHOT_BYTES);
         assert!(imported.contains("topics are omitted because this skill is limited to 256 KiB"));
         assert!(imported.contains("## Topic 000\n"));
         assert!(!imported.contains("## Topic 399\n"));
         let reversed = shared.iter().rev().cloned().collect::<Vec<_>>();
-        assert_eq!(imported, fit_imported(&reversed, fixed));
-        assert_eq!(fit_imported(&shared[..3], fixed), render(&shared[..3]));
+        assert_eq!(imported, fit_imported(&reversed, &[], fixed));
+        assert_eq!(fit_imported(&shared[..3], &[], fixed), render(&shared[..3]));
     }
 
     #[test]
-    fn an_omitted_correction_is_not_acknowledged() {
+    fn corrections_are_retained_when_the_import_is_truncated() {
         let update = AgentMemoryMutation {
             id: Uuid::new_v4(),
             memory_id: Uuid::new_v4(),
@@ -832,14 +843,14 @@ mod tests {
             snapshot: format!(
                 "{}{}",
                 snapshot_header(KEY, AGENT),
-                fit_imported(&shared, fixed)
+                fit_imported(&shared, std::slice::from_ref(&update), fixed)
             ),
             receipts: Vec::new(),
             mutation_receipts: Vec::new(),
         };
         assert_eq!(
             validate_mutation_result_basic(&[update], &result)[0].status,
-            AgentMemoryReceiptStatus::Deferred
+            AgentMemoryReceiptStatus::Accepted
         );
     }
 
