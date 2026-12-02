@@ -9,11 +9,15 @@ def validate_codex_tier(host, model, saved, advertised):
     if tier is None:
         return
 
-    tiers = advertised.get("service_tiers")
-    if isinstance(tiers, list):
-        supported = [row.get("id") for row in tiers if isinstance(row, dict)]
-    else:
+    if "service_tiers" not in advertised:
         supported = ["priority"] if advertised.get("supports_fast") is True else []
+    else:
+        tiers = advertised["service_tiers"]
+        if not isinstance(tiers, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in tiers
+        ):
+            raise ValueError(f"{host}: 선택 모델의 tier 목록 확인 실패 ({model})")
+        supported = [row["id"] for row in tiers]
     if isinstance(tier, str) and tier in supported:
         return
 

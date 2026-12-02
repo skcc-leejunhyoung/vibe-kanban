@@ -29,6 +29,8 @@ class CodexTierTests(unittest.TestCase):
             validate_codex_tier('synthetic', 'openai/example-sol', {'service_tier': 'ultrafast'}, fast)
         with self.assertRaisesRegex(ValueError, 'fast'):
             validate_codex_tier('synthetic', 'openai/example-sol-fast', {}, {'service_tiers': [], 'supports_fast': True})
+        with self.assertRaisesRegex(ValueError, 'tier 목록 확인 실패'):
+            validate_codex_tier('synthetic', 'openai/example-sol-fast', {}, {'service_tiers': None, 'supports_fast': True})
         validate_codex_tier('synthetic', 'openai/example-sol-fast', {}, {'supports_fast': True})
 
 
