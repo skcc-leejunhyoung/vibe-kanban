@@ -704,7 +704,10 @@ export function ModelSelectorContainer({
             variant={variant}
             size="sm"
             icon={LightningIcon}
-            label={tierLabel ?? undefined}
+            label={
+              selectedTier === undefined ? undefined : (tierLabel ?? undefined)
+            }
+            aria-label={tierLabel ?? t('modelSelector.serviceTier')}
             showCaret={false}
           />
           <DropdownMenuContent align="start">

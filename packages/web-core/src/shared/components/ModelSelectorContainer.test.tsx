@@ -118,6 +118,7 @@ type PopoverProps = {
 };
 let popover: PopoverProps;
 const menuItems = new Map<string, () => void>();
+const triggerLabels = new Map<string, string | undefined>();
 vi.mock('@vibe/ui/components/ModelSelectorPopover', () => ({
   ModelSelectorPopover: (props: PopoverProps) => {
     popover = props;
@@ -141,7 +142,16 @@ vi.mock('@vibe/ui/components/Dropdown', () => ({
   },
   DropdownMenuLabel: () => null,
   DropdownMenuSeparator: () => null,
-  DropdownMenuTriggerButton: () => null,
+  DropdownMenuTriggerButton: ({
+    'aria-label': name,
+    label,
+  }: {
+    'aria-label'?: string;
+    label?: string;
+  }) => {
+    if (name) triggerLabels.set(name, label);
+    return null;
+  },
   DropdownTriggerButton: () => null,
 }));
 
@@ -169,6 +179,7 @@ beforeEach(() => {
   root = createRoot(container as unknown as HTMLElement);
   useUiPreferencesStore.setState({ expanded: {} });
   menuItems.clear();
+  triggerLabels.clear();
   discovery.error = null;
   discovery.config = null;
   discovery.preset = null;
@@ -383,8 +394,13 @@ describe('ModelSelectorContainer with session overrides', () => {
       expect(current?.service_tier).toBe('ultrafast');
       await click('modelSelector.standard');
       expect(current?.service_tier).toBeNull();
+      expect(triggerLabels.get('modelSelector.standard')).toBe(
+        'modelSelector.standard'
+      );
       await click('modelSelector.hostDefault');
       expect(JSON.stringify(current)).not.toContain('service_tier');
+      expect(triggerLabels.has('modelSelector.hostDefault')).toBe(true);
+      expect(triggerLabels.get('modelSelector.hostDefault')).toBeUndefined();
       await click('Ultrafast');
       menuItems.clear();
       await act(() => popover.onModelSelect('gpt-5.4'));
