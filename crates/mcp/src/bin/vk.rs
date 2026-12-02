@@ -179,6 +179,12 @@ const NO_GITHUB_LINKED_BRANCH: ArgSpec = opt(
     Where::Local,
     Kind::Flag,
 );
+const SERVICE_TIER: ArgSpec = opt(
+    "service-tier",
+    "Codex service tier: standard, priority or ultrafast",
+    Where::Local,
+    Kind::Str,
+);
 const MODEL_OPTS: [ArgSpec; 4] = [
     opt("model", "Model override", Where::Local, Kind::Str),
     opt(
@@ -466,6 +472,7 @@ const COMMANDS: &[Cmd] = &[
             MODEL_OPTS[1],
             MODEL_OPTS[2],
             MODEL_OPTS[3],
+            SERVICE_TIER,
         ],
     ),
     special(
@@ -496,6 +503,7 @@ const COMMANDS: &[Cmd] = &[
             MODEL_OPTS[1],
             MODEL_OPTS[2],
             MODEL_OPTS[3],
+            SERVICE_TIER,
         ],
     ),
     cmd(
@@ -836,6 +844,7 @@ const COMMANDS: &[Cmd] = &[
             MODEL_OPTS[1],
             MODEL_OPTS[2],
             MODEL_OPTS[3],
+            SERVICE_TIER,
         ],
     ),
     cmd(
@@ -954,6 +963,7 @@ const COMMANDS: &[Cmd] = &[
             MODEL_OPTS[1],
             MODEL_OPTS[2],
             MODEL_OPTS[3],
+            SERVICE_TIER,
         ],
     ),
     cmd(
@@ -1002,6 +1012,7 @@ const COMMANDS: &[Cmd] = &[
             MODEL_OPTS[0],
             MODEL_OPTS[1],
             MODEL_OPTS[3],
+            SERVICE_TIER,
         ],
     ),
     cmd(
@@ -1569,6 +1580,7 @@ const COMMANDS: &[Cmd] = &[
             MODEL_OPTS[1],
             MODEL_OPTS[2],
             MODEL_OPTS[3],
+            SERVICE_TIER,
         ],
     ),
     cmd(
@@ -4282,13 +4294,14 @@ impl Ctx {
             executor: arg_str(m, "executor"),
             variant: arg_str(m, "variant"),
             model_id: arg_str(m, "model"),
+            service_tier: arg_str(m, "service-tier"),
             agent_id: None,
             reasoning_id: arg_str(m, "reasoning"),
             permission_policy: arg_str(m, "permission"),
         }
     }
 
-    fn executor_config(m: &ArgMatches, executor: &str) -> Value {
+    fn executor_config(m: &ArgMatches, executor: &str) -> Result<Value, VkError> {
         let mut config = json!({ "executor": executor });
         for (flag, key) in [
             ("variant", "variant"),
@@ -4303,7 +4316,12 @@ impl Ctx {
             config["permission_policy"] =
                 json!(policy.trim().replace('-', "_").to_ascii_uppercase());
         }
-        config
+        if let Some(tier) =
+            mcp::client::codex_service_tier(executor, arg_str(m, "service-tier").as_deref())?
+        {
+            config["service_tier"] = json!(tier);
+        }
+        Ok(config)
     }
 
     async fn run_special(&self, key: &str, m: &ArgMatches) -> CliResult {
@@ -4471,12 +4489,16 @@ impl Ctx {
             }
             "ws.review" => {
                 let executor = arg_str(m, "executor").unwrap_or_else(|| "CLAUDE_CODE".to_string());
-                let executor_config = review_executor_config(
+                let mut executor_config = review_executor_config(
                     &executor,
                     arg_str(m, "variant"),
                     arg_str(m, "model"),
                     arg_str(m, "reasoning"),
                     arg_str(m, "permission"),
+                )?;
+                executor_config.service_tier = mcp::client::codex_service_tier(
+                    &executor_config.executor.to_string(),
+                    arg_str(m, "service-tier").as_deref(),
                 )?;
                 let outcome = self
                     .client
@@ -4533,7 +4555,7 @@ impl Ctx {
                 let executor = arg_str(m, "executor").unwrap_or_else(|| "CLAUDE_CODE".to_string());
                 let payload = json!({
                     "repo_id": repo_id,
-                    "executor_config": Self::executor_config(m, &executor.replace('-', "_").to_ascii_uppercase()),
+                    "executor_config": Self::executor_config(m, &executor.replace('-', "_").to_ascii_uppercase())?,
                     "prompt": arg_str(m, "message").unwrap_or_default(),
                     "name": arg_str(m, "name"),
                     "attachment_ids": null,
@@ -4803,7 +4825,7 @@ impl Ctx {
                     .to_ascii_uppercase();
                 let payload = json!({
                     "prompt": arg_str(m, "message").unwrap_or_default(),
-                    "executor_config": Self::executor_config(m, &executor),
+                    "executor_config": Self::executor_config(m, &executor)?,
                 });
                 self.client
                     .exec(
@@ -4823,7 +4845,7 @@ impl Ctx {
                 let row = self.client.session(session).await?;
                 let executor = mcp::client::executor_name(arg_str(m, "executor").as_deref(), &row)?;
                 let payload = json!({
-                    "executor_config": Self::executor_config(m, &executor),
+                    "executor_config": Self::executor_config(m, &executor)?,
                     "additional_prompt": arg_str(m, "prompt"),
                     "use_all_workspace_commits": arg_flag(m, "all-commits"),
                 });

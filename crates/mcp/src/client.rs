@@ -1187,6 +1187,22 @@ pub fn executor_name(explicit: Option<&str>, session: &Session) -> Result<String
     }
 }
 
+/// Convert a CLI tier to the wire format: absent inherits, explicit null selects Standard.
+pub fn codex_service_tier(
+    executor: &str,
+    tier: Option<&str>,
+) -> Result<Option<Option<String>>, VkError> {
+    match tier {
+        None => Ok(None),
+        Some(_) if executor != "CODEX" => Err(VkError::message("--service-tier requires CODEX")),
+        Some("standard") => Ok(Some(None)),
+        Some(id @ ("priority" | "ultrafast")) => Ok(Some(Some(id.to_owned()))),
+        Some(_) => Err(VkError::message(
+            "--service-tier expects standard, priority or ultrafast",
+        )),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Review workspaces (PR review mode)
 // ---------------------------------------------------------------------------
@@ -2027,6 +2043,7 @@ pub struct SendPromptOptions {
     pub executor: Option<String>,
     pub variant: Option<String>,
     pub model_id: Option<String>,
+    pub service_tier: Option<String>,
     pub agent_id: Option<String>,
     pub reasoning_id: Option<String>,
     pub permission_policy: Option<String>,
@@ -2036,6 +2053,7 @@ impl SendPromptOptions {
     fn has_overrides(&self) -> bool {
         self.variant.is_some()
             || self.model_id.is_some()
+            || self.service_tier.is_some()
             || self.agent_id.is_some()
             || self.reasoning_id.is_some()
             || self.permission_policy.is_some()
@@ -2110,6 +2128,9 @@ impl VkClient {
             && fields.get("model_id").and_then(Value::as_str) != Some(model.as_str())
         {
             fields.remove("service_tier");
+        }
+        if let Some(tier) = codex_service_tier(&executor, options.service_tier.as_deref())? {
+            config["service_tier"] = json!(tier);
         }
         let permission_policy = options
             .permission_policy
@@ -3154,6 +3175,23 @@ mod tests {
             routed.local_url("/remote/issues"),
             "http://127.0.0.1:3000/api/remote/issues"
         );
+    }
+
+    #[test]
+    fn cli_codex_tier_distinguishes_default_from_standard() {
+        assert_eq!(codex_service_tier("CODEX", None).unwrap(), None);
+        assert_eq!(
+            codex_service_tier("CODEX", Some("standard")).unwrap(),
+            Some(None)
+        );
+        for tier in ["priority", "ultrafast"] {
+            assert_eq!(
+                codex_service_tier("CODEX", Some(tier)).unwrap(),
+                Some(Some(tier.into()))
+            );
+        }
+        assert!(codex_service_tier("CODEX", Some("invalid")).is_err());
+        assert!(codex_service_tier("CLAUDE_CODE", Some("standard")).is_err());
     }
 
     #[test]

@@ -298,6 +298,7 @@ impl McpServer {
             executor,
             variant,
             model_id,
+            service_tier: None,
             agent_id: None,
             reasoning_id,
             permission_policy,
