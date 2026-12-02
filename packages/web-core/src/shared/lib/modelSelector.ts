@@ -1,6 +1,7 @@
 import type {
   ModelInfo,
   ModelSelectorConfig,
+  ModelServiceTier,
   ReasoningOption,
 } from 'shared/types';
 
@@ -110,6 +111,21 @@ export function resolveDefaultReasoningId(
   );
 }
 
+export function usesLegacyFastCatalog(model: ModelInfo | null): boolean {
+  return (
+    model != null &&
+    model.service_tiers === undefined &&
+    'supports_fast' in model
+  );
+}
+
+export function modelServiceTiers(model: ModelInfo | null): ModelServiceTier[] {
+  if (model?.service_tiers) return model.service_tiers;
+  return model && 'supports_fast' in model && model.supports_fast === true
+    ? [{ id: 'priority', name: 'Fast' }]
+    : [];
+}
+
 /** Decode older Codex selections, including provider-scoped presets. */
 export function legacyFastSelection(
   value: string | null | undefined,
@@ -124,7 +140,7 @@ export function legacyFastSelection(
     config &&
     base &&
     base !== modelId &&
-    getSelectedModel(config.models, providerId, base)?.service_tiers?.some(
+    modelServiceTiers(getSelectedModel(config.models, providerId, base)).some(
       (tier) => tier.id === 'priority'
     )
   ) {

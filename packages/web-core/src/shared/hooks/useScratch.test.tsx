@@ -119,20 +119,23 @@ describe('scratch owner', () => {
   ])(
     'writes %s scratch to the host it is read from, not to the focused pane',
     async (id, scratchId, hostId) => {
+      const signal = new AbortController().signal;
       for (const focusedHost of ['host-focused', 'host-b', null]) {
         focused.hostId = focusedHost;
-        await scratches.get(id)!.updateScratch(update);
+        await scratches.get(id)!.updateScratch(update, signal);
         expect(scratchApi.update).toHaveBeenLastCalledWith(
           ScratchType.DRAFT_FOLLOW_UP,
           scratchId,
           update,
-          hostId
+          hostId,
+          signal
         );
-        await scratches.get(id)!.deleteScratch();
+        await scratches.get(id)!.deleteScratch(signal);
         expect(scratchApi.delete).toHaveBeenLastCalledWith(
           ScratchType.DRAFT_FOLLOW_UP,
           scratchId,
-          hostId
+          hostId,
+          signal
         );
       }
     }

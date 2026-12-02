@@ -7,7 +7,10 @@ import {
   composerSessionCommand,
   splitComposerSettingsPrompt,
 } from '@/shared/lib/composerSlashCommands';
-import { legacyFastSelection } from '@/shared/lib/modelSelector';
+import {
+  legacyFastSelection,
+  usesLegacyFastCatalog,
+} from '@/shared/lib/modelSelector';
 import { buildAgentPrompt } from '@/shared/lib/promptMessage';
 import { formatDateShortWithTime } from '@/shared/lib/date';
 import { ApiError } from '@/shared/lib/api';
@@ -24,7 +27,12 @@ const source = ts.createSourceFile(
   ts.ScriptKind.TSX
 );
 function callback(name: string, provided: Record<string, unknown>) {
-  const bindings = { composerSessionCommand, legacyFastSelection, ...provided };
+  const bindings = {
+    composerSessionCommand,
+    legacyFastSelection,
+    usesLegacyFastCatalog,
+    ...provided,
+  };
   let expression = '';
   function visit(node: ts.Node) {
     if (

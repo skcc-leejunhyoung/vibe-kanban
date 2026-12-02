@@ -30,6 +30,8 @@ import {
   isModelAvailable,
   resolveDefaultReasoningId,
   legacyFastSelection,
+  modelServiceTiers,
+  usesLegacyFastCatalog,
 } from '@/shared/lib/modelSelector';
 import {
   PERSIST_KEYS,
@@ -498,9 +500,11 @@ export function ModelSelectorContainer({
     // Same model, different tier: carry the stored effort so the model-change
     // reset in the override setters doesn't drop it. Not selectedReasoningId —
     // its display-only fallback would pin a default into Settings profiles.
+    const legacy = usesLegacyFastCatalog(displaySelectedModel);
     onOverrideChange({
-      model_id: modelOverride,
-      service_tier: tier,
+      model_id:
+        legacy && tier === 'priority' ? `${modelOverride}-fast` : modelOverride,
+      service_tier: legacy ? undefined : tier,
       reasoning_id: executorConfig?.reasoning_id ?? null,
     });
   };
@@ -574,13 +578,17 @@ export function ModelSelectorContainer({
     ? `${modelLabelBase} · ${reasoningLabel}`
     : modelLabelBase;
 
+  const legacyTierCatalog = usesLegacyFastCatalog(displaySelectedModel);
+  const displayTier = legacyTierCatalog ? (selectedTier ?? null) : selectedTier;
   const tierOptions = [
-    { id: undefined, name: t('modelSelector.hostDefault') },
+    ...(legacyTierCatalog
+      ? []
+      : [{ id: undefined, name: t('modelSelector.hostDefault') }]),
     { id: null, name: t('modelSelector.standard') },
-    ...(displaySelectedModel?.service_tiers ?? []),
+    ...modelServiceTiers(displaySelectedModel),
   ];
   const tierLabel =
-    tierOptions.find((tier) => tier.id === selectedTier)?.name ?? selectedTier;
+    tierOptions.find((tier) => tier.id === displayTier)?.name ?? displayTier;
 
   const agentLabel = selectedAgentId
     ? (config.agents.find((entry) => entry.id === selectedAgentId)?.label ??
@@ -706,7 +714,7 @@ export function ModelSelectorContainer({
             {tierOptions.map((tier) => (
               <DropdownMenuItem
                 key={tier.id ?? tier.name}
-                icon={tier.id === selectedTier ? CheckIcon : undefined}
+                icon={tier.id === displayTier ? CheckIcon : undefined}
                 onClick={() => handleTierChange(tier.id)}
               >
                 {tier.name}

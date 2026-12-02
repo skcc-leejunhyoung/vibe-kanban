@@ -17,8 +17,8 @@ export interface UseScratchResult {
   isConnected: boolean;
   error: string | null;
   retry: () => void;
-  updateScratch: (update: UpdateScratch) => Promise<void>;
-  deleteScratch: () => Promise<void>;
+  updateScratch: (update: UpdateScratch, signal?: AbortSignal) => Promise<void>;
+  deleteScratch: (signal?: AbortSignal) => Promise<void>;
 }
 
 interface UseScratchOptions {
@@ -87,15 +87,18 @@ export const useScratch = (
   const scratch = rawScratch?.deleted ? null : rawScratch;
 
   const updateScratch = useCallback(
-    async (update: UpdateScratch) => {
-      await scratchApi.update(scratchType, id, update, hostId);
+    async (update: UpdateScratch, signal?: AbortSignal) => {
+      await scratchApi.update(scratchType, id, update, hostId, signal);
     },
     [scratchType, id, hostId]
   );
 
-  const deleteScratch = useCallback(async () => {
-    await scratchApi.delete(scratchType, id, hostId);
-  }, [scratchType, id, hostId]);
+  const deleteScratch = useCallback(
+    async (signal?: AbortSignal) => {
+      await scratchApi.delete(scratchType, id, hostId, signal);
+    },
+    [scratchType, id, hostId]
+  );
 
   // Only an explicit null in the server snapshot confirms a missing draft.
   const error =

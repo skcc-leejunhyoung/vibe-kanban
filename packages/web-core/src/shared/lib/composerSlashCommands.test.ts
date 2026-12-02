@@ -181,6 +181,32 @@ describe('composer slash command settings', () => {
     ).toBe('priority');
   });
 
+  it('keeps the legacy Fast wire format while an older host is serving', () => {
+    const legacy = {
+      ...models,
+      models: models.models.map((model) => ({
+        ...model,
+        service_tiers: undefined,
+        supports_fast: true,
+      })),
+    } as unknown as ModelSelectorConfig;
+    expect(composerSlashCommandOverrides('/fast', codex, legacy)).toEqual({
+      model_id: 'synthetic-model-fast',
+      service_tier: undefined,
+      reasoning_id: null,
+    });
+    expect(
+      composerSlashCommandOverrides(
+        '/fast',
+        { ...codex, model_id: 'synthetic-model-fast' },
+        legacy
+      )
+    ).toMatchObject({ model_id: 'synthetic-model', service_tier: undefined });
+    expect(() =>
+      composerSlashCommandOverrides('/fast ultrafast', codex, legacy)
+    ).toThrow('Select a model');
+  });
+
   it('validates fast arguments and model capabilities before dispatch', () => {
     expect(() =>
       composerSlashCommandOverrides('/fast invalid', codex, models)

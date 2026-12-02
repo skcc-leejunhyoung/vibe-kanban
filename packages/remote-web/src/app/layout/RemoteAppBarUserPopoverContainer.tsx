@@ -1,3 +1,4 @@
+import { resetWorkspaceDraftWrites } from "@/shared/lib/workspaceDraftWrites";
 import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import type { OrganizationWithRole } from "shared/types";
@@ -61,6 +62,7 @@ export function RemoteAppBarUserPopoverContainer({
   }, [location, navigate]);
 
   const handleLogout = useCallback(async () => {
+    resetWorkspaceDraftWrites();
     if (userId) {
       clearLocalStorageScratchForUser(userId);
       clearKanbanIssueComposerScratchForUser(userId);

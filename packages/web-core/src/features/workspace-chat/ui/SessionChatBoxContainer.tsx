@@ -74,7 +74,10 @@ import {
   composerSessionCommand,
   splitComposerSettingsPrompt,
 } from '@/shared/lib/composerSlashCommands';
-import { legacyFastSelection } from '@/shared/lib/modelSelector';
+import {
+  legacyFastSelection,
+  usesLegacyFastCatalog,
+} from '@/shared/lib/modelSelector';
 import { publishChatExecutorConfig } from '@/shared/lib/chatExecutorConfig';
 import { formatDateShortWithTime } from '@/shared/lib/date';
 import { toPrettyCase } from '@/shared/lib/string';
@@ -1462,6 +1465,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           executorConfig.executor === BaseCodingAgent.CODEX &&
           executorConfig.service_tier === undefined &&
           modelSelectorConfig &&
+          !modelSelectorConfig.models.some(usesLegacyFastCatalog) &&
           !legacyFastSelection(
             executorConfig.model_id ?? modelSelectorConfig.default_model,
             modelSelectorConfig

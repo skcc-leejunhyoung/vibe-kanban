@@ -1,3 +1,4 @@
+import { resetWorkspaceDraftWrites } from "@/shared/lib/workspaceDraftWrites";
 import {
   useEffect,
   useLayoutEffect,
@@ -23,6 +24,7 @@ const TOKENS_QUERY_KEY = ["remote-auth", "tokens"] as const;
 const IDENTITY_QUERY_KEY = ["remote-auth", "identity"] as const;
 
 export function clearRemoteUserQueryCache(queryClient: QueryClient): void {
+  resetWorkspaceDraftWrites();
   queryClient.removeQueries({
     predicate: (query) => query.queryKey[0] !== "remote-auth",
   });

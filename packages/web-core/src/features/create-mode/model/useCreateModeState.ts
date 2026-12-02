@@ -32,8 +32,9 @@ import { useHostId } from '@/shared/providers/HostIdProvider';
 import {
   pendingDraftWrite,
   unsavedDraft,
+  workspaceDraftSignal,
   writeWorkspaceDraft,
-} from './workspaceDraftWrites';
+} from '@/shared/lib/workspaceDraftWrites';
 import type {
   CreateModeInitialState,
   LinkedIssue,
@@ -312,8 +313,10 @@ export function useCreateModeState({
   } = useUserSystem();
   const hostId = useHostId();
 
+  const draftSignal = useRef<AbortSignal | null>(null);
   const [canRead, setCanRead] = useState(false);
   useEffect(() => {
+    draftSignal.current = workspaceDraftSignal();
     let active = true;
     const enable = () => {
       if (active) setCanRead(true);
@@ -637,10 +640,10 @@ export function useCreateModeState({
       hasWritten.current = true;
 
       try {
-        await writeWorkspaceDraft(draftKey, data, () =>
-          updateScratch({
-            payload: { type: 'DRAFT_WORKSPACE', data },
-          })
+        const signal = draftSignal.current;
+        if (!signal || signal.aborted) return;
+        await writeWorkspaceDraft(draftKey, data, signal, () =>
+          updateScratch({ payload: { type: 'DRAFT_WORKSPACE', data } }, signal)
         );
       } catch (e) {
         console.error('[useCreateModeState] Failed to save:', e);
@@ -786,7 +789,11 @@ export function useCreateModeState({
     try {
       flushSave();
       clearing.current = true;
-      await writeWorkspaceDraft(draftKey, null, deleteScratch);
+      const signal = draftSignal.current;
+      if (!signal || signal.aborted) return;
+      await writeWorkspaceDraft(draftKey, null, signal, () =>
+        deleteScratch(signal)
+      );
       hasWritten.current = false;
       dispatch({ type: 'CLEAR' });
     } catch (e) {

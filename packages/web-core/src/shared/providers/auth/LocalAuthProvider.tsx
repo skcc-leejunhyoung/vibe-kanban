@@ -1,3 +1,4 @@
+import { resetWorkspaceDraftWrites } from '@/shared/lib/workspaceDraftWrites';
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
@@ -12,6 +13,7 @@ interface LocalAuthProviderProps {
 }
 
 export function clearLocalUserQueryCache(queryClient: QueryClient): void {
+  resetWorkspaceDraftWrites();
   resetAccountHostConnections();
   queryClient.removeQueries({
     predicate: (query) => query.queryKey[0] !== 'user-system',

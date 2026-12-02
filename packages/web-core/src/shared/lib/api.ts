@@ -2965,7 +2965,8 @@ export const scratchApi = {
     scratchType: ScratchType,
     id: string,
     data: UpdateScratch,
-    hostId?: string | null
+    hostId?: string | null,
+    signal?: AbortSignal
   ): Promise<void> => {
     const body = JSON.stringify(data);
     const response = await makeHostAwareRequest(
@@ -2973,6 +2974,7 @@ export const scratchApi = {
       hostId,
       {
         method: 'PUT',
+        signal,
         body,
         // Lets a draft flushed on pagehide survive the reload. Browsers reject
         // keepalive bodies over 64KB, so larger drafts go as a plain request.
@@ -2985,12 +2987,13 @@ export const scratchApi = {
   delete: async (
     scratchType: ScratchType,
     id: string,
-    hostId?: string | null
+    hostId?: string | null,
+    signal?: AbortSignal
   ): Promise<void> => {
     const response = await makeHostAwareRequest(
       `/api/scratch/${scratchType}/${id}`,
       hostId,
-      { method: 'DELETE' }
+      { method: 'DELETE', signal }
     );
     return handleApiResponse<void>(response);
   },

@@ -7,6 +7,8 @@ import {
 import {
   getSelectedModel,
   legacyFastSelection,
+  modelServiceTiers,
+  usesLegacyFastCatalog,
   parseModelId,
 } from './modelSelector';
 
@@ -96,11 +98,15 @@ export function composerSlashCommandOverrides(
       parsed.providerId,
       parsed.modelId
     );
+    const legacy = usesLegacyFastCatalog(model);
+    const tiers = modelServiceTiers(model);
     const current =
       config.service_tier === undefined && fast
         ? 'priority'
         : config.service_tier === undefined
-          ? hostTier
+          ? legacy
+            ? null
+            : hostTier
           : config.service_tier;
     if (!argument && current === undefined) {
       throw new Error('The execution host service tier is unavailable.');
@@ -108,24 +114,21 @@ export function composerSlashCommandOverrides(
     const currentId = current === 'fast' ? 'priority' : current;
     const accelerated =
       (currentId === 'priority' || currentId === 'ultrafast') &&
-      model?.service_tiers?.some((option) => option.id === currentId);
+      tiers.some((option) => option.id === currentId);
     const tier =
       argument === 'off' || (!argument && accelerated)
         ? null
         : argument === 'ultrafast'
           ? 'ultrafast'
           : 'priority';
-    if (
-      !model ||
-      (tier && !model.service_tiers?.some((option) => option.id === tier))
-    ) {
+    if (!model || (tier && !tiers.some((option) => option.id === tier))) {
       throw new Error(
         'Select a model that supports the requested service tier first.'
       );
     }
     return {
-      model_id: modelId,
-      service_tier: tier,
+      model_id: legacy && tier === 'priority' ? `${modelId}-fast` : modelId,
+      service_tier: legacy ? undefined : tier,
       reasoning_id: config.reasoning_id ?? null,
     };
   }
@@ -147,6 +150,19 @@ export function composerSlashCommandOverrides(
     if (/\s/.test(argument)) throw new Error('Usage: /model <model-id>');
     if (config.executor === BaseCodingAgent.CODEX) {
       const { modelId, fast } = legacyFastSelection(argument, models);
+      const parsed = parseModelId(modelId, !!models?.providers.length);
+      if (
+        models &&
+        usesLegacyFastCatalog(
+          getSelectedModel(models.models, parsed.providerId, parsed.modelId)
+        )
+      ) {
+        return {
+          model_id: argument,
+          service_tier: undefined,
+          reasoning_id: null,
+        };
+      }
       const selected = legacyFastSelection(
         config.model_id ?? models?.default_model,
         models
