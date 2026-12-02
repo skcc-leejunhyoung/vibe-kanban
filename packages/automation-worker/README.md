@@ -109,6 +109,11 @@ atomically replaces `ap` with the adapter launcher. The scheduler invocation
 above also recognizes the launcher. Deploy the worker with incomplete-scope
 followup support before switching the host entrypoint.
 
+For an installed Codex sender that validates model selection before sending,
+use `scripts/ap_codex_tier.py` with the saved execution configuration and
+the target host's model entry. The saved field takes precedence over the
+legacy model suffix. Keep the field absent when the session inherits its tier.
+
 The private JSON configuration needs `enabled`, `connectorId`,
 `githubConnectorId`, `hosts` (configured native machine IDs), `defaultRepository`
 and optional `tracked` entries containing `repository` and `number`.

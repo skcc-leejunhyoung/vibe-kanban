@@ -44,8 +44,27 @@ def semantic_registry(value):
     return value
 
 
-def registry_repository(row, config):
-    return row.get('repo') or row.get('repository') or row.get('auto_repo') or config.get('defaultRepository')
+def linked_pr_repository(row, number):
+    url = row.get('pr_url')
+    if not isinstance(url, str):
+        return None
+    match = PR_URL.fullmatch(url.rstrip('/'))
+    if match and match[2] == str(number).lstrip('#') and REPOSITORY.fullmatch(match[1]):
+        return match[1]
+    return None
+
+
+def registry_repository(row, config, number):
+    explicit = row.get('repo') or row.get('repository') or row.get('auto_repo')
+    if not row.get('pr_url'):
+        return explicit or config.get('defaultRepository')
+    linked = linked_pr_repository(row, number)
+    if linked is None:
+        raise ValueError('tracked PR number does not match its URL')
+    aliases = config.get('repositoryAliases') or {}
+    if explicit and aliases.get(explicit.lower(), explicit.lower()) != aliases.get(linked.lower(), linked.lower()):
+        raise ValueError('tracked PR repository conflicts with its URL')
+    return linked
 
 
 def dispatch_repositories(requests, reviews, heads, config):
@@ -121,7 +140,7 @@ def registry_index(stable, config):
         for key, row in items:
             default_pr = key if group == 'board_rows' else None
             pr = row.get('pr', default_pr) if isinstance(row, dict) else None
-            repo = registry_repository(row, config) if pr and group != 'unresolved_dispatch' else None
+            repo = registry_repository(row, config, pr) if pr and group != 'unresolved_dispatch' else None
             if not repo or not PR_NUMBER.fullmatch(str(pr)):
                 unscoped.append((group, key, row))
                 continue
@@ -157,7 +176,9 @@ def registry(ap, config, *, schedule=None):
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get('pr'):
             continue
-        repo = registry_repository(entry, config)
+        repo = registry_repository(entry, config, entry['pr'])
+        if not repo:
+            raise ValueError('tracked PR has no repository')
         refs.append({'repository': repo, 'number': int(str(entry['pr']).lstrip('#'))})
     checked = set()   # repositories of PRs the periodic agent itself recorded as reconciled
     for url in heads:
@@ -205,7 +226,7 @@ def registry(ap, config, *, schedule=None):
                                             'board_rows': stable['board']['rows'],
                                             'board_needs': stable['board']['needs']}, config)
     scope['boardPrs'] = sorted({
-        '%s#%d' % (registry_repository(entry, config).lower(),
+        '%s#%d' % (registry_repository(entry, config, entry['pr']).lower(),
                     int(str(entry['pr']).lstrip('#')))
         for entry in board_entries if entry.get('pr')
     })
@@ -913,13 +934,14 @@ def install(ap, config, entrypoint=None):
                     or report.get('registryHash') != scope['registryHash'] or report.get('checkedTracked') != scope['tracked']
                     or not matches_coverage(scope, report.get('coverage'))
                     or set(report['coverage']['repositories']) != set(scope['discoveryRepositories'])):
-                return (rest, {**result, 'reason': 'incomplete_followups_unavailable'}), None
+                return (rest, {**result, 'reason': 'incomplete_followups_unavailable',
+                               'worker_status': report.get('status') if isinstance(report, dict) else None}), None
             try:
                 if registry(ap, config) != scope:
                     return (rest, {**result, 'reason': 'admission_changed'}), None
                 opened = record_incomplete_followups(ap, config, report)
             except (KeyError, TypeError, ValueError, OSError):
-                return (rest, {**result, 'reason': 'incomplete_followups_unavailable'}), None
+                return (rest, {**result, 'reason': 'incomplete_followup_write_failed'}), None
             retry = int(ap['now']().timestamp()) + 1800
             if state_path:
                 try:
@@ -1156,7 +1178,8 @@ def managed_autopilot_config(ap, current):
     if executor == 'CLAUDE_CODE' and model:
         return model == 'opus' or model.startswith('claude-opus-')
     if executor == 'CODEX' and model:
-        return 'sol' in model.lower() and model.endswith('-fast')
+        return 'sol' in model.lower() and (model.endswith('-fast')
+                                           or ('service_tier' in current and current['service_tier'] is None))
     return True
 
 
@@ -1212,6 +1235,13 @@ def install_dispatch_tracking(ap, config):
             if isinstance(reviews, dict) and isinstance(reviews.get('reviews'), dict):
                 review_rows = reviews['reviews']
             resolved, _ = dispatch_repositories({'send': row}, review_rows, {}, config)
+            if not resolved and not row.get('repo') and 'target_space' in ap:
+                workspace, _ = ap['target_space'](args.session, args.host)
+                if workspace:
+                    summary = ap['vk']('ws', 'summary', workspace, *ap['HOSTS'][args.host])
+                    if isinstance(summary, dict):
+                        row['repo'] = linked_pr_repository(summary, args.pr)
+                        resolved, _ = dispatch_repositories({'send': row}, review_rows, {}, config)
             if not resolved:
                 ap['out']({'ok': False, 'error': '대상 PR 저장소를 검증할 수 없음: 공식 리뷰 연결 또는 검증된 --repo 필요'})
                 return 1
@@ -1378,7 +1408,10 @@ def probe_executor(ap, host, current):
         plan = automatic_selection(ap, ap['select_for'], host, usage.result(), profiles.result(), current)
     if not plan['ok']:
         raise ValueError(plan['error'])
-    return {'executor': plan['executor'], 'model_id': plan['model'], 'reasoning_id': plan['reasoning_id']}
+    selection = {'executor': plan['executor'], 'model_id': plan['model'], 'reasoning_id': plan['reasoning_id']}
+    if 'service_tier' in plan:
+        selection['service_tier'] = plan['service_tier']
+    return selection
 
 
 def original_ap_path(path):

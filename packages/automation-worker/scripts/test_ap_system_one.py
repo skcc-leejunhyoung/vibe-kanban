@@ -16,6 +16,20 @@ from types import SimpleNamespace
 spec = importlib.util.spec_from_file_location('ap_system_one', os.path.join(os.path.dirname(__file__), 'ap-system-one.py'))
 adapter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adapter)
+from ap_codex_tier import validate_codex_tier
+
+
+class CodexTierTests(unittest.TestCase):
+    def test_explicit_tier_wins_over_legacy_suffix(self):
+        fast = {'service_tiers': [{'id': 'priority'}]}
+        ultrafast = {'service_tiers': [{'id': 'ultrafast'}]}
+        validate_codex_tier('synthetic', 'openai/example-sol-fast', {'service_tier': None}, {})
+        validate_codex_tier('synthetic', 'openai/example-sol-fast', {'service_tier': 'ultrafast'}, ultrafast)
+        with self.assertRaisesRegex(ValueError, 'ultrafast'):
+            validate_codex_tier('synthetic', 'openai/example-sol', {'service_tier': 'ultrafast'}, fast)
+        with self.assertRaisesRegex(ValueError, 'fast'):
+            validate_codex_tier('synthetic', 'openai/example-sol-fast', {}, {'service_tiers': [], 'supports_fast': True})
+        validate_codex_tier('synthetic', 'openai/example-sol-fast', {}, {'supports_fast': True})
 
 
 class DispatchTrackingTests(unittest.TestCase):
@@ -256,6 +270,19 @@ class AutopilotExecutorTests(unittest.TestCase):
                 self.assertIsNone(adapter.probe_executor(self.ap, 'synthetic-host', {**self.current, **override}))
         with self.assertRaisesRegex(ValueError, 'cannot preserve permission'):
             adapter.probe_executor(self.ap, 'synthetic-host', {**self.current, 'permission_policy': 'PLAN'})
+
+    def test_managed_codex_standard_and_explicit_null_survive_policy_selection(self):
+        current = {**self.current, 'executor': 'CODEX', 'service_tier': None}
+        self.assertTrue(adapter.managed_autopilot_config(self.ap, current))
+        self.assertFalse(adapter.managed_autopilot_config(self.ap, {**current, 'service_tier': 'ultrafast'}))
+        self.ap['profile_reasoning'] = lambda *_: 'low'
+        self.ap['select_for'] = lambda *args, **kwargs: {
+            'ok': True, 'executor': 'CODEX', 'model': 'openai/example-sol', 'service_tier': None,
+            'permissions': ['SUPERVISED'], 'model_info': {'reasoning_options': [{'id': 'low'}]},
+        }
+        result = adapter.probe_executor(self.ap, 'synthetic-host', self.current)
+        self.assertIn('service_tier', result)
+        self.assertIsNone(result['service_tier'])
 
     def test_gate_and_observation_children_keep_the_host_policy_and_manual_send_does_not(self):
         calls = []
@@ -965,6 +992,19 @@ class PeriodicTests(unittest.TestCase):
         self.assertEqual(set(request['registryIndex']['byPr']), {
             'synthetic/gadgets#17', 'synthetic/gadgets#18', 'synthetic/gadgets#19', 'synthetic/widgets#20',
         })
+
+    def test_pending_pr_urls_select_the_repository_in_the_scope_and_index(self):
+        _, _, values = self.fixture()
+        self.config['readRepositories'] = ['synthetic/gadgets']
+        key = self.ap['PENDING_KEYS'][0]
+        pending = {'pr': 17, 'pr_url': 'https://github.com/synthetic/gadgets/pull/17'}
+        values['schedule'][key] = [pending]
+        result = adapter.registry(self.ap, self.config)
+        self.assertIn({'repository': 'synthetic/gadgets', 'number': 17}, result['tracked'])
+        self.assertIn('synthetic/gadgets#17', result['registryIndex']['byPr'])
+        self.assertNotIn('synthetic/widgets#17', result['registryIndex']['byPr'])
+        with self.assertRaisesRegex(ValueError, 'conflicts'):
+            adapter.registry_repository({**pending, 'repo': 'synthetic/widgets'}, self.config, 17)
 
     def test_dispatch_repository_recovery_uses_the_same_session_and_pr(self):
         gate, calls, values = self.fixture(prompt=True)
