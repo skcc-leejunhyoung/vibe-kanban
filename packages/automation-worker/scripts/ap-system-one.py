@@ -3,6 +3,7 @@
 import argparse
 import datetime as dt
 import contextlib
+import copy
 import hashlib
 import io
 import json
@@ -67,13 +68,24 @@ def registry_repository(row, config, number):
     return linked
 
 
+def review_records(ledger):
+    if not isinstance(ledger, dict):
+        return []
+    records = []
+    for section in (ledger, ledger.get('reviews')):
+        if isinstance(section, dict):
+            records.extend((ref, row) for ref, row in section.items()
+                           if DISPATCH_REF.fullmatch(ref) and isinstance(row, dict))
+    return records
+
+
 def dispatch_repositories(requests, reviews, heads, config):
     aliases = {old.lower(): new.lower() for old, new in (config.get('repositoryAliases') or {}).items()}
     def canonical(repo):
         return aliases.get(repo.lower(), repo.lower())
 
     by_session_pr = {}
-    for ref, review in (reviews or {}).items():
+    for ref, review in reviews:
         match = DISPATCH_REF.fullmatch(ref)
         session = review.get('session_id') if isinstance(review, dict) else None
         if match and REPOSITORY.fullmatch(match[1]) and isinstance(session, str) and UUID.fullmatch(session):
@@ -165,9 +177,9 @@ def registry(ap, config, *, schedule=None):
     requests = {key: item for key, item in dispatch.get('requests', {}).items()
                 if item.get('pr') and key not in periodic_keys and item.get('session') not in periodic_sessions}
     reviews = ap['load'](os.path.join(ap['AP'], 'pr-reviews.json'), {})
-    review_rows = reviews.get('reviews') if isinstance(reviews, dict) else None
+    review_rows = review_records(reviews)
     heads = schedule.get('tracked_reconcile_checkpoint', {}).get('heads', {})
-    resolved, unresolved = dispatch_repositories(requests, review_rows if isinstance(review_rows, dict) else {}, heads, config)
+    resolved, unresolved = dispatch_repositories(requests, review_rows, heads, config)
     refs = list(config.get('tracked', []))
     board_entries = [{**row, 'pr': row.get('pr', key)} for key, row in board.get('rows', {}).items()]
     entries = board_entries + rows(resolved)
@@ -236,7 +248,7 @@ def registry(ap, config, *, schedule=None):
     # Host facts cover only the review sessions this registry tracks; other
     # workspaces change with the user's own work.
     sessions = {row.get('session') for row in rows(requests)}
-    sessions |= {row.get('session_id') for row in rows(review_rows)
+    sessions |= {row.get('session_id') for _, row in review_rows
                  if isinstance(row, dict)}
     for key in ap['PENDING_KEYS']:
         sessions |= {row.get('session_id') for row in rows(schedule.get(key, [])) if isinstance(row, dict)}
@@ -1223,7 +1235,7 @@ def install_dispatch_tracking(ap, config):
     original_link = ap.get('link_item')
 
     def command(args):
-        repository, review_rows = None, {}
+        repository, review_rows = None, []
         if args.pr:
             row = {'session': args.session, 'pr': args.pr, 'head': args.head}
             if args.auto or (args.manual and args.session != ap['autopilot']()['session']):
@@ -1232,10 +1244,13 @@ def install_dispatch_tracking(ap, config):
                 if args.auto and re.fullmatch(r'[0-9]+', args.pr):
                     row['pr'] = args.pr.lstrip('0')
             reviews = ap['load'](os.path.join(ap['AP'], 'pr-reviews.json'), {})
-            if isinstance(reviews, dict) and isinstance(reviews.get('reviews'), dict):
-                review_rows = reviews['reviews']
+            review_rows = review_records(reviews)
+            matching = [(ref, record) for ref, record in review_rows
+                        if record.get('session_id') == args.session
+                        and ref.endswith('#' + str(args.pr).lstrip('#'))
+                        and REPOSITORY.fullmatch(ref.split('#')[0])]
             resolved, _ = dispatch_repositories({'send': row}, review_rows, {}, config)
-            if not resolved and not row.get('repo') and 'target_space' in ap:
+            if not resolved and not matching and not row.get('repo') and 'target_space' in ap:
                 workspace, _ = ap['target_space'](args.session, args.host)
                 if workspace:
                     summary = ap['vk']('ws', 'summary', workspace, *ap['HOSTS'][args.host])
@@ -1246,6 +1261,14 @@ def install_dispatch_tracking(ap, config):
                 ap['out']({'ok': False, 'error': '대상 PR 저장소를 검증할 수 없음: 공식 리뷰 연결 또는 검증된 --repo 필요'})
                 return 1
             repository = resolved['send']['repo']
+            if not args.auto and not args.manual and args.repo:
+                aliases = config.get('repositoryAliases') or {}
+                if aliases.get(args.repo.lower(), args.repo.lower()) != repository:
+                    ap['out']({'ok': False, 'error': '명시한 저장소가 리뷰 연결과 일치하지 않음'})
+                    return 1
+                args = copy.copy(args)
+                args.repo = None  # Already checked. Legacy reserves this option for auto/manual.
+
 
         dispatch_lock = contextlib.ExitStack()
         dispatch_owned = inbox_owned = False
@@ -1349,10 +1372,16 @@ def install_dispatch_tracking(ap, config):
         ap.update(guarded_send=send, save=save, locked=locked)
         if original_link:
             ap['link_item'] = link
+        original_review_space = ap.get('review_space')
+        if original_review_space and args.pr and not args.auto and not args.manual:
+            ap['review_space'] = lambda ws, branch: original_review_space(ws, branch) or (
+                bool(ws) and any(record.get('workspace_id') == ws for _, record in matching))
         try:
             return original_command(args)
         finally:
             release_dispatch()
+            if original_review_space:
+                ap['review_space'] = original_review_space
             ap.update(guarded_send=original_send, save=original_save, locked=original_locked)
             if original_link:
                 ap['link_item'] = original_link

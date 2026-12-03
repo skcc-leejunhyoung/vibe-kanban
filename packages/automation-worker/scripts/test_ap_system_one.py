@@ -47,9 +47,9 @@ class DispatchTrackingTests(unittest.TestCase):
         sends = []
         errors = []
         status = 'sending'
-        review = {}
+        ledger = {'reviews': {}}
         ap = {'AP': 'state', 'DISPATCH': 'dispatch', 'SCHED': 'schedule',
-              'load': lambda path, default: {'reviews': review} if path.endswith('pr-reviews.json') else default,
+              'load': lambda path, default: ledger if path.endswith('pr-reviews.json') else default,
               'locked': lambda _: contextlib.nullcontext(), 'autopilot': lambda: {'session': 'autopilot'},
               'out': errors.append}
 
@@ -90,7 +90,10 @@ class DispatchTrackingTests(unittest.TestCase):
         self.assertEqual(ap['cmd_send'](args), 1)
         self.assertIn('저장소', errors[-1]['error'])
         self.assertEqual(len(sends), 2)
-        review[f'{repo}#27'] = {'session_id': session}
+        ledger[f'{repo}#27'] = {'session_id': session}
+        args.repo = 'synthetic/wrong'
+        self.assertEqual(ap['cmd_send'](args), 1)
+        args.repo = repo
         status = 'sending'
         self.assertTrue(ap['cmd_send'](args)['ok'])
         self.assertEqual(saves[-1][key]['repo'], repo)
