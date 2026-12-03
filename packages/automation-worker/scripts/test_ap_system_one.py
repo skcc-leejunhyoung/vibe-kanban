@@ -34,6 +34,36 @@ class CodexTierTests(unittest.TestCase):
         validate_codex_tier('synthetic', 'openai/example-sol-fast', {}, {'supports_fast': True})
 
 
+class ReviewSendMessageTests(unittest.TestCase):
+    TRAILER = '[리뷰 회차 공통 — ap가 붙임]\n- 남의 PR이다. 소스 수정·커밋·push·머지를 하지 말고 남의 미커밋 변경을 건드리지 않는다.'
+
+    def build(self, body):
+        return adapter.review_send_message(body + '\n\n' + self.TRAILER, self.TRAILER)
+
+    def test_recheck_drops_blanket_posting_ban_and_keeps_other_limits(self):
+        for body in ('@re-review 로컬·원격 모두 실행·테스트 없이 정적으로만 검토하세요. 소스 변경·GitHub 게시·승인·push·머지 금지.',
+                     '@review-comment 정적 검토만. 소스 변경·GitHub 게시 금지'):
+            prompt = self.build(body)
+            self.assertNotIn('GitHub 게시', prompt.partition(self.TRAILER)[0])
+            self.assertIn('정적', prompt)
+            self.assertIn('금지', prompt.partition(self.TRAILER)[0])
+            self.assertIn(self.TRAILER, prompt)
+            self.assertIn(adapter.REVIEW_POSTING, prompt)
+        self.assertIn('소스 변경·승인·push·머지 금지', self.build(
+            '정적 재확인. 소스 변경·GitHub 게시·승인·push·머지 금지.'))
+        self.assertIn('approve는 이번 요청이 승인을 지시했을 때만', adapter.REVIEW_POSTING)
+        self.assertIn('clean COMMENT나 approve를 게시하지 않고', adapter.REVIEW_POSTING)
+        self.assertIn('review_id', adapter.REVIEW_POSTING)
+
+    def test_explicit_ban_survives_and_rules_apply_once(self):
+        explicit = self.build('사용자 지시: GitHub 게시 금지. 채팅에만 보고.')
+        self.assertIn('GitHub 게시 금지', explicit)
+        self.assertIn('명시적으로 금지했거나 게시 권한이 없으면', explicit)
+        self.assertEqual(adapter.review_send_message(explicit, self.TRAILER), explicit)
+        self.assertEqual(adapter.review_send_message('일반 작업. 소스 변경·GitHub 게시 금지', self.TRAILER),
+                         '일반 작업. 소스 변경·GitHub 게시 금지')
+
+
 class DispatchTrackingTests(unittest.TestCase):
     def test_new_send_and_resource_wait_store_repository_in_the_original_write(self):
         session = '20000000-0000-4000-8000-000000000001'
