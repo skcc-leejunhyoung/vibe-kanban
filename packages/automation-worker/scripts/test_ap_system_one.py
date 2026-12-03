@@ -34,34 +34,63 @@ class CodexTierTests(unittest.TestCase):
         validate_codex_tier('synthetic', 'openai/example-sol-fast', {}, {'supports_fast': True})
 
 
-class ReviewSendMessageTests(unittest.TestCase):
+class ReviewPostingPromptTests(unittest.TestCase):
     TRAILER = '[리뷰 회차 공통 — ap가 붙임]\n- 남의 PR이다. 소스 수정·커밋·push·머지를 하지 말고 남의 미커밋 변경을 건드리지 않는다.'
+    STATIC = '로컬·원격 모두 실행·테스트 없이 정적으로만 검토하세요.'
 
-    def build(self, body):
-        return adapter.review_send_message(body + '\n\n' + self.TRAILER, self.TRAILER)
+    def test_blanket_ban_loses_only_the_posting_item(self):
+        cases = {
+            '소스 변경·GitHub 게시·승인·push·머지 금지': '소스 변경·승인·push·머지 금지',
+            '소스 변경, GitHub 게시, 승인 금지': '소스 변경, 승인 금지',
+            '소스 수정/GitHub 리뷰 게시/push 금지': '소스 수정/push 금지',
+            '소스 변경·GitHub에 게시 금지': '소스 변경 금지',
+            'GitHub 게시·소스 변경·머지 금지': '소스 변경·머지 금지',
+        }
+        for before, after in cases.items():
+            self.assertEqual(adapter.strip_blanket_post_ban(before), after)
+        for kept in ('GitHub 게시 금지', '사용자 지시: 소스 변경·GitHub 게시 금지', 'GitHub 게시·승인 금지'):
+            self.assertEqual(adapter.strip_blanket_post_ban(kept), kept)
 
-    def test_recheck_drops_blanket_posting_ban_and_keeps_other_limits(self):
-        for body in ('@re-review 로컬·원격 모두 실행·테스트 없이 정적으로만 검토하세요. 소스 변경·GitHub 게시·승인·push·머지 금지.',
-                     '@review-comment 정적 검토만. 소스 변경·GitHub 게시 금지'):
-            prompt = self.build(body)
-            self.assertNotIn('GitHub 게시', prompt.partition(self.TRAILER)[0])
-            self.assertIn('정적', prompt)
-            self.assertIn('금지', prompt.partition(self.TRAILER)[0])
+    def send(self, body):
+        sent, waits = [], []
+        ap = {'expand_tags': lambda message, host: (message, [], None), 'REVIEW_TRAILER': self.TRAILER,
+              'autopilot': lambda: {'session': 'autopilot'}, 'out': print, 'AP': 'state',
+              'load': lambda path, default: default}
+
+        def cmd_send(args):  # the legacy order: tags, review trailer, guarded_send, resource wait
+            message, _, _ = ap['expand_tags'](args.message, args.host)
+            message = message.rstrip() + '\n\n' + ap['REVIEW_TRAILER']
+            sent.append(message)
+            waits.append(message)
+            return 0
+
+        ap.update(cmd_send=cmd_send, guarded_send=None, save=None, locked=None)
+        adapter.install_dispatch_tracking(ap, {})
+        args = SimpleNamespace(message=body, host='machine', pr='27', head='a' * 40, auto=None,
+                               manual='synthetic', repo='synthetic/widgets', session='review')
+        ap['cmd_send'](args)
+        self.assertEqual(sent, waits)
+        return sent[0]
+
+    def test_initial_review_and_recheck_prompts_allow_posting_but_keep_limits(self):
+        for tag in ('@review-comment 리뷰 코멘트 게시해줘.', '@re-review 그래? 능동적으로 꼼꼼하게 리뷰한거 맞아?'):
+            prompt = self.send(f'{tag} {self.STATIC} 소스 변경·GitHub 게시·승인·push·머지 금지.')
+            body = prompt.partition(self.TRAILER)[0]
+            self.assertNotIn('게시·승인', body)
+            self.assertIn(self.STATIC, body)
+            self.assertIn('소스 변경·승인·push·머지 금지', body)
             self.assertIn(self.TRAILER, prompt)
-            self.assertIn(adapter.REVIEW_POSTING, prompt)
-        self.assertIn('소스 변경·승인·push·머지 금지', self.build(
-            '정적 재확인. 소스 변경·GitHub 게시·승인·push·머지 금지.'))
-        self.assertIn('approve는 이번 요청이 승인을 지시했을 때만', adapter.REVIEW_POSTING)
-        self.assertIn('clean COMMENT나 approve를 게시하지 않고', adapter.REVIEW_POSTING)
-        self.assertIn('review_id', adapter.REVIEW_POSTING)
+            self.assertEqual(prompt.count(adapter.REVIEW_POSTING), 1)
 
-    def test_explicit_ban_survives_and_rules_apply_once(self):
-        explicit = self.build('사용자 지시: GitHub 게시 금지. 채팅에만 보고.')
-        self.assertIn('GitHub 게시 금지', explicit)
-        self.assertIn('명시적으로 금지했거나 게시 권한이 없으면', explicit)
-        self.assertEqual(adapter.review_send_message(explicit, self.TRAILER), explicit)
-        self.assertEqual(adapter.review_send_message('일반 작업. 소스 변경·GitHub 게시 금지', self.TRAILER),
-                         '일반 작업. 소스 변경·GitHub 게시 금지')
+    def test_explicit_ban_stays_and_posting_rules_cover_every_case(self):
+        prompt = self.send('@re-review 사용자 지시: GitHub 게시 금지, 채팅에만 보고.')
+        self.assertIn('GitHub 게시 금지', prompt)
+        rules = adapter.REVIEW_POSTING
+        for rule in ('명시적으로 금지했거나 게시 권한이 없으면', '최신 head와 기존 리뷰·스레드를 다시 본다',
+                     '변경 요청 리뷰를 한 번 게시하고 REVIEW_RESULT에 review_id', 'head가 바뀌었거나 모두 중복이면 게시하지 않고',
+                     'clean COMMENT를 게시하지 않는다', '승인을 지시받지 않은 회차는 approve 없이 head와 승인 가능 여부',
+                     '소스 수정·커밋·push·머지는 하지 않고'):
+            self.assertIn(rule, rules)
 
 
 class DispatchTrackingTests(unittest.TestCase):

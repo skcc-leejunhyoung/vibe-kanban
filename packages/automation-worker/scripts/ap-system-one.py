@@ -1229,31 +1229,41 @@ def install_automatic_routing(ap, pinned=False):
     ap['select_for'] = select
 
 
-# Review-space sends: Autopilot tends to fold "GitHub 게시" into the read-only/static
-# ban list ("소스 변경·GitHub 게시·승인·push·머지 금지"), which stops recheck runs from
-# posting confirmed findings. A ban written on its own ("GitHub 게시 금지") stays.
-BLANKET_POST_BAN = re.compile(r'(·)?(?:GitHub |깃허브 )(?:리뷰 )?게시(·)?(?=[^\n.]*금지)')
+# Autopilot tends to fold "GitHub 게시" into the read-only/static ban list
+# ("소스 변경·GitHub 게시·승인·push·머지 금지"), which stops review and recheck runs from
+# posting confirmed findings. Only that blanket form (a clause that also bans source
+# changes) loses the posting item; a ban on its own or one citing the user stays.
+POST_ITEM = r'(?:(?:GitHub|깃허브)(?:에)?\s?)?(?:리뷰\s|코멘트\s)?게시'
+BAN_CLAUSE = re.compile(r'[^\n.]*?금지')
 REVIEW_POSTING = '\n'.join([
     '[리뷰 게시 범위 — ap가 붙임]',
     '- 정적 검토·읽기 전용·실행/테스트 금지는 GitHub 리뷰 게시를 막지 않는다. 소스 수정·커밋·push·머지는 하지 않고, approve는 이번 요청이 승인을 지시했을 때만 한다.',
     '- 근거 있는 새 지적이 있으면 게시 직전에 최신 head와 기존 리뷰·스레드를 다시 본다. head가 같고 기존 지적과 중복이 아닐 때만 그 head에 변경 요청 리뷰를 한 번 게시하고 REVIEW_RESULT에 review_id를 쓴다. head가 바뀌었거나 모두 중복이면 게시하지 않고 그 사실을 보고한다.',
-    '- 새 지적이 없으면 clean COMMENT나 approve를 게시하지 않고 head와 승인 가능 여부만 보고한다.',
+    '- 새 지적이 없으면 clean COMMENT를 게시하지 않는다. 승인을 지시받지 않은 회차는 approve 없이 head와 승인 가능 여부만 보고한다.',
     '- 사용자가 게시를 명시적으로 금지했거나 게시 권한이 없으면 GitHub에 게시하지 않고 채팅에만 보고한다.'])
 
 
-def review_send_message(message, trailer):
-    """Drop the folded-in posting ban and state the posting scope once."""
-    if not trailer or trailer not in message or REVIEW_POSTING in message:
-        return message
-    body, _, rest = message.partition(trailer)
-    body = BLANKET_POST_BAN.sub(lambda m: '·' if m[1] and m[2] else ('' if m[1] or m[2] else m[0]), body)
-    return body + trailer + rest.rstrip() + '\n' + REVIEW_POSTING
+def strip_blanket_post_ban(message):
+    def clause(match):
+        text = match[0]
+        if '사용자' in text or not re.search(r'소스\s?(?:변경|수정)', text):
+            return text
+        text = re.sub(rf'\s?[·,/]\s?{POST_ITEM}(?=\s?(?:[·,/]|금지))', '', text)
+        return re.sub(rf'{POST_ITEM}\s?[·,/]\s?', '', text)
+    return BAN_CLAUSE.sub(clause, message)
 
 
 def install_dispatch_tracking(ap, config):
     original_command, original_send, original_save, original_locked = (
         ap[name] for name in ('cmd_send', 'guarded_send', 'save', 'locked'))
     original_link = ap.get('link_item')
+    original_expand = ap.get('expand_tags')
+    if 'REVIEW_TRAILER' in ap and REVIEW_POSTING not in ap['REVIEW_TRAILER']:
+        ap['REVIEW_TRAILER'] += '\n' + REVIEW_POSTING
+
+    def expand(message, *rest, **kwargs):
+        message, tags, problem = original_expand(message, *rest, **kwargs)
+        return strip_blanket_post_ban(message), tags, problem
 
     def command(args):
         repository, review_rows = None, []
@@ -1361,7 +1371,6 @@ def install_dispatch_tracking(ap, config):
 
         def send(session, message, host, **kwargs):
             nonlocal target
-            message = review_send_message(message, ap.get('REVIEW_TRAILER'))
             digest = hashlib.sha256(message.strip().encode()).hexdigest()
             pr, head = kwargs['pr'], kwargs['head']
             ap['autopilot']()
@@ -1392,6 +1401,8 @@ def install_dispatch_tracking(ap, config):
             return original_save(path, value)
 
         ap.update(guarded_send=send, save=save, locked=locked)
+        if original_expand and args.pr and not args.auto:
+            ap['expand_tags'] = expand
         if original_link:
             ap['link_item'] = link
         original_review_space = ap.get('review_space')
@@ -1405,6 +1416,8 @@ def install_dispatch_tracking(ap, config):
             if original_review_space:
                 ap['review_space'] = original_review_space
             ap.update(guarded_send=original_send, save=original_save, locked=original_locked)
+            if original_expand:
+                ap['expand_tags'] = original_expand
             if original_link:
                 ap['link_item'] = original_link
 
