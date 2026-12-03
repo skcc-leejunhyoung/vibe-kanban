@@ -109,6 +109,16 @@ atomically replaces `ap` with the adapter launcher. The scheduler invocation
 above also recognizes the launcher. Deploy the worker with incomplete-scope
 followup support before switching the host entrypoint.
 
+The launcher runs the adapter from its configured path on each invocation.
+A Python-only adapter update takes effect on the next invocation after the
+active checkout is updated. Verify the path recorded in the installed launcher.
+
+When changing review dispatch, test existing sessions with PR records at the
+ledger root and under `reviews`. Verify the deployed sender against an existing
+review session on the target host. A dry run verifies preflight. Verify accepted
+dispatches against the actual execution ID, and check the latest PR head and
+published review before retrying a request with a missing response.
+
 For an installed Codex sender that validates model selection before sending,
 use `scripts/ap_codex_tier.py` with the saved execution configuration and
 the target host's model entry. The saved field takes precedence over the
