@@ -1084,9 +1084,11 @@ export async function reconcileAutopilot({
       status: matching ? 'verified' : 'changed',
       fingerprint: snapshot.fingerprint,
       checkedAt: at,
-      auditVersions: matching
-        ? Object.fromEntries(Object.entries(reconciliationAudit(snapshot)).map(([name, group]) => [name, group.version]))
-        : undefined,
+      // Current group versions also on 'changed', so the caller can tell drift
+      // after the snapshot from a disagreement the worker cannot see.
+      auditVersions: Object.fromEntries(
+        Object.entries(reconciliationAudit(snapshot)).map(([name, group]) => [name, group.version])
+      ),
       counts: snapshot.counts,
       githubReads: snapshot.githubReads,
     };

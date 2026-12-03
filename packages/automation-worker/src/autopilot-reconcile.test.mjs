@@ -501,7 +501,9 @@ test('full audit readback verifies the pending version without advancing it or r
   assert.deepEqual(h.issueLinkReads, ['/v1/pull_requests?issue_id=30000000-0000-4000-8000-000000000000']);
 
   h.workspaces[0].sessions[0].queue_hash = 'changed';
-  assert.equal((await poll(audit)).status, 'changed');
+  const drifted = await poll(audit);
+  assert.equal(drifted.status, 'changed');
+  assert.notDeepEqual(drifted.auditVersions, verified.auditVersions);
   assert.deepEqual(record, before);
   assert.equal(persists, 1);
 
