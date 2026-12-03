@@ -69,8 +69,15 @@ impl Topic {
     }
 }
 
+// Agents may restyle the identifier line (bold, inline code, blockquote).
+// It still identifies the whole topic, so strip that styling first.
+fn unstyled_marker_line(line: &str) -> &str {
+    line.trim_start_matches(|c: char| c == '>' || c.is_whitespace())
+        .trim_matches(|c: char| matches!(c, '*' | '_' | '`') || c.is_whitespace())
+}
+
 fn parse_marker(line: &str) -> Option<(Uuid, i64)> {
-    let (id, generation) = line
+    let (id, generation) = unstyled_marker_line(line)
         .strip_prefix(MARKER_PREFIX)?
         .strip_suffix(']')?
         .split_once(" generation:")?;
@@ -358,13 +365,21 @@ fn exclude_user_global_topics(
         let mut exclusion = guard.clone();
         exclusion.operation = AgentMemoryMutationOperation::Delete;
         let marker_prefix = format!("{MARKER_PREFIX}{} generation:", guard.memory_id);
+        // Remove inline markers before deleting obsolete text. A deletion
+        // can otherwise turn an inline marker into a standalone one.
+        for topic in authored.iter_mut().chain(shared.iter_mut()) {
+            strip_inline_global_marker(&mut topic.title, &marker_prefix);
+            topic.title.truncate(topic.title.trim_end().len());
+            strip_inline_global_marker(&mut topic.body, &marker_prefix);
+        }
         // Use the same removal logic as repository deletes, with every known
         // version of the global text excluded from the repository projection.
         exclusion.prior_match_texts = guard
             .obsolete_texts()
             .chain(guard.replacement_text.as_deref())
             .flat_map(|text| {
-                let text = without_correction_marker(text, &marker_prefix);
+                let mut text = without_correction_marker(text, &marker_prefix).into_owned();
+                strip_inline_global_marker(&mut text, &marker_prefix);
                 let text = text.trim_end();
                 let mut targets = vec![text.to_string()];
                 if text.starts_with("## ")
@@ -379,6 +394,30 @@ fn exclude_user_global_topics(
         apply_guard(authored, shared, &exclusion)?;
     }
     Ok(())
+}
+
+fn strip_inline_global_marker(text: &mut String, marker_prefix: &str) {
+    let mut offset = 0;
+    while let Some(index) = text[offset..].find(marker_prefix) {
+        let start = offset + index;
+        offset = start + marker_prefix.len();
+        let Some((generation, _)) = text[offset..].split_once(']') else {
+            break;
+        };
+        if generation.parse::<i64>().is_err() {
+            continue;
+        }
+        let end = offset + generation.len() + 1;
+        let before = text[..start].rsplit('\n').next().unwrap_or_default();
+        let after = text[end..].split('\n').next().unwrap_or_default();
+        if unstyled_marker_line(before).is_empty() && unstyled_marker_line(after).is_empty() {
+            // A standalone marker can identify a whole global topic. The
+            // topic-level guard and the final scope check handle that case.
+            continue;
+        }
+        text.replace_range(start..end, "");
+        offset = start;
+    }
 }
 
 fn checked_path(root: &Path, skill: &str, create: bool) -> anyhow::Result<PathBuf> {
@@ -774,6 +813,7 @@ pub(super) async fn sync(
         },
     )
     .await
+    .map(|_| ())
 }
 
 #[cfg(test)]
@@ -934,6 +974,74 @@ mod tests {
         let mut unmarked = topics(replacement).unwrap();
         exclude_user_global_topics(&mut Vec::new(), &mut unmarked, guards).unwrap();
         assert!(unmarked.is_empty());
+    }
+
+    #[test]
+    fn global_exclusions_strip_inline_markers_without_dropping_the_topic() {
+        let memory_id = Uuid::new_v4();
+        let mut global = guard(CreateAgentMemoryMutationRequest {
+            memory_id: Some(memory_id),
+            expected_generation: None,
+            operation: AgentMemoryMutationOperation::Update,
+            scope: AgentMemoryScope::UserGlobal,
+            scope_key: None,
+            match_text: "Obsolete account note".to_string(),
+            replacement_text: Some("Current account note".to_string()),
+        });
+        let marker = format!("{MARKER_PREFIX}{memory_id} generation:1]");
+        global
+            .prior_match_texts
+            .push(format!("Older account note{marker}"));
+        let keep = format!("{MARKER_PREFIX}{} generation:2]", Uuid::new_v4());
+        let mut shared = topics(&format!(
+            "## Local runbook\n\n유니코드 경로와 명령을 기록한다.{marker} Keep the test flags.{marker}\n\n{keep}\n\n## Obsolete\n\nObsolete account note{marker}\n\n## Older\n\nOlder account note{marker}\n"
+        ))
+        .unwrap();
+        let guards = &[global];
+        exclude_user_global_topics(&mut Vec::new(), &mut shared, guards).unwrap();
+        assert_eq!(shared.len(), 1);
+        let imported = render(&shared);
+        validate_global_scope_isolation(&imported, guards).unwrap();
+        assert_eq!(
+            imported,
+            format!(
+                "\n## Local runbook\n\n유니코드 경로와 명령을 기록한다. Keep the test flags.\n\n{keep}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn global_exclusions_drop_topics_with_styled_standalone_markers() {
+        let memory_id = Uuid::new_v4();
+        let global = guard(CreateAgentMemoryMutationRequest {
+            memory_id: Some(memory_id),
+            expected_generation: None,
+            operation: AgentMemoryMutationOperation::Update,
+            scope: AgentMemoryScope::UserGlobal,
+            scope_key: None,
+            match_text: "Obsolete account note".to_string(),
+            replacement_text: Some("Current account note".to_string()),
+        });
+        let marker = format!("{MARKER_PREFIX}{memory_id} generation:1]");
+        let guards = &[global];
+        for styled in [
+            format!("**{marker}**"),
+            format!("`{marker}`"),
+            format!("> {marker}"),
+        ] {
+            let mut shared = topics(&format!(
+                "## Global\n\nRestyled global body\n\n{styled}\n\n## Review\n\nKeep the review checklist.\n"
+            ))
+            .unwrap();
+            exclude_user_global_topics(&mut Vec::new(), &mut shared, guards).unwrap();
+            let imported = render(&shared);
+            validate_global_scope_isolation(&imported, guards).unwrap();
+            assert!(
+                !imported.contains("Restyled global body"),
+                "{styled}: {imported}"
+            );
+            assert!(imported.contains("Keep the review checklist."));
+        }
     }
 
     fn guard(request: CreateAgentMemoryMutationRequest) -> AgentMemoryMutation {
