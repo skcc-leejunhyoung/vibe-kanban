@@ -656,17 +656,33 @@ def write_checkpoint(ap, config, prefix, evidence, task):
         ap['periodic_active'] = active
 
 
-def readback_full_audit(ap, plan, scope, checked, versions):
+def readback_full_audit(ap, plan, scope, checked, versions, reviewed, mismatches):
+    """Bind groups the agent did not confirm only when the worker's re-read agrees:
+    an unchecked group must be unchanged, and a disputed group must have changed
+    after the snapshot (drift the next partial reconciliation will see), never a
+    disagreement the worker itself cannot observe."""
     report = ap['api']('/api/automation/autopilot/reconcile/verify-audit',
                        {**scope, 'verifyAuditFingerprint': plan['fingerprint']}, timeout=110)
-    if (not isinstance(report, dict) or report.get('status') != 'verified' or
-            report.get('fingerprint') != plan['fingerprint'] or report.get('auditVersions') != versions or
-            not isinstance(report.get('checkedAt'), str)):
+    if not isinstance(report, dict) or not isinstance(report.get('checkedAt'), str):
         return None
+    current = report.get('auditVersions')
+    if report.get('status') == 'verified':
+        if report.get('fingerprint') != plan['fingerprint'] or current != versions:
+            return None
+    elif report.get('status') != 'changed' or not isinstance(current, dict) or set(current) != set(versions):
+        return None
+    # ponytail: group-level drift test; a worker error inside a group that also drifted
+    # passes until the next scheduled audit. Per-item comparison if that matters.
+    for key, version in versions.items():
+        if key in reviewed:
+            continue
+        if (key in mismatches) == (current[key] == version):
+            return None
     verified_at = ap['parse'](report['checkedAt'])
     now = ap['now']()
     if verified_at and checked <= verified_at <= now < checked + PARTIAL_MAX_AGE:
-        return {'checkedAt': report['checkedAt'], 'versions': versions}
+        return {'checkedAt': report['checkedAt'], 'versions': versions,
+                **({'drifted': sorted(mismatches)} if mismatches else {})}
     return None
 
 
@@ -738,12 +754,13 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
             versions = {key: group['version'] for key, group in audit.items()}
             reviewed = result.get('auditReviewed', {})
             mismatches = result.get('auditMismatches', [])
-            if (mismatches == [] and isinstance(reviewed, dict) and
+            if (isinstance(mismatches, list) and all(key in versions for key in mismatches) and
+                    isinstance(reviewed, dict) and not set(reviewed) & set(mismatches) and
                     all(key in versions and versions[key] == version for key, version in reviewed.items())):
                 if reviewed == versions:
                     evidence.update(fingerprint=plan['fingerprint'], acknowledgedFingerprint=plan['fingerprint'])
-                elif plan.get('auditReadbackSupported') is True and result.get('auditMismatches') == []:
-                    readback = readback_full_audit(ap, plan, scope, checked, versions)
+                elif plan.get('auditReadbackSupported') is True:
+                    readback = readback_full_audit(ap, plan, scope, checked, versions, reviewed, set(mismatches))
                     if readback:
                         current = ap['load'](ap['SCHED'], {})
                         if (registry(ap, config, schedule=current) == scope and

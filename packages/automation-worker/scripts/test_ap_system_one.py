@@ -633,12 +633,17 @@ class PeriodicTests(unittest.TestCase):
 
         self.ap['api'] = verify
         cases = [
+            ('drift_after_snapshot', {'auditMismatches': ['hosts']},
+             {'status': 'changed', 'fingerprint': 'a' * 64, 'auditVersions': {**versions, 'hosts': 'e' * 64}}, True, True),
+            ('dispute_without_worker_change', {'auditMismatches': ['hosts']},
+             {'status': 'changed', 'fingerprint': 'a' * 64, 'auditVersions': {**versions, 'prs': 'e' * 64}}, True, False),
+            ('unchecked_group_changed', {}, {'status': 'changed', 'auditVersions': {**versions, 'hosts': 'e' * 64}}, True, False),
             ('matching', {}, {}, True, True),
             ('missing_mismatch_report', {'auditMismatches': None}, {}, False, False),
             ('wrong_group_version', {}, {'auditVersions': {**versions, 'hosts': 'e' * 64}}, True, False),
             ('stale_observation', {}, {'status': 'stale'}, True, False),
             ('budget_deferred', {}, {'status': 'deferred'}, True, False),
-            ('agent_observed_conflict', {'auditMismatches': ['issues']}, {}, False, False),
+            ('agent_observed_conflict', {'auditMismatches': ['issues']}, {}, True, False),
             ('agent_wrong_version', {'auditReviewed': {'prs': 'e' * 64}}, {}, False, False),
             ('head_changed_during_readback', {}, {}, True, False),
             ('different_terminal_state', {}, {}, False, False),
@@ -662,7 +667,8 @@ class PeriodicTests(unittest.TestCase):
                     if bound:
                         bound_path, bound_evidence = checkpoint_path, evidence
                         self.assertEqual(evidence['acknowledgedFingerprint'], plan['fingerprint'])
-                        self.assertEqual(evidence['auditReadback'], {'checkedAt': stamp.isoformat(), 'versions': versions})
+                        drift = {'drifted': evidence_changes['auditMismatches']} if evidence_changes else {}
+                        self.assertEqual(evidence['auditReadback'], {'checkedAt': stamp.isoformat(), 'versions': versions, **drift})
                     else:
                         self.assertNotIn('acknowledgedFingerprint', evidence)
                         self.assertNotIn('auditReadback', evidence)
