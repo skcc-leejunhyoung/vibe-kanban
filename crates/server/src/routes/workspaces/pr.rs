@@ -703,11 +703,26 @@ async fn generate_pr_description_inner(
     // "edit the PR after it's created" flow (with `{pr_number}`/`{pr_url}` and
     // `gh pr edit` instructions), and letting one drive the whole request made
     // the agent hunt for a non-existent PR and emit prose instead of JSON.
+    // A single-repo agent runs inside its repo. With several repos it runs at
+    // the workspace root, where they sit side by side under their names and
+    // may share the head branch: it must be told which one this PR is for.
+    let shared_root_repo = if WorkspaceRepo::find_repos_for_workspace(pool, workspace.id)
+        .await?
+        .len()
+        > 1
+    {
+        Repo::find_by_id(pool, request.repo_id)
+            .await?
+            .map(|repo| repo.name)
+    } else {
+        None
+    };
     let prompt = {
         let config = deployment.config().read().await;
         build_pr_generation_prompt(
             &base_branch,
             &head_branch,
+            shared_root_repo.as_deref(),
             config.pr_auto_description_prompt.as_deref(),
         )
     };
@@ -775,11 +790,22 @@ async fn resolve_generation_executor_config(
 fn build_pr_generation_prompt(
     base_branch: &str,
     head_branch: &str,
+    shared_root_repo: Option<&str>,
     custom: Option<&str>,
 ) -> String {
     let template = DEFAULT_PR_DESCRIPTION_PROMPT
         .replace("{base_branch}", base_branch)
         .replace("{head_branch}", head_branch);
+    let template = match shared_root_repo {
+        Some(repo) => format!(
+            "This pull request is for the repository `{repo}` only. Its checkout is the \
+             `{repo}/` directory under your working directory, next to the workspace's \
+             other repositories; run the git commands below inside it (e.g. \
+             `git -C {repo} log --oneline {base_branch}..HEAD`) and describe only that \
+             repository's changes, even where another repository has the same branch.\n\n{template}"
+        ),
+        None => template,
+    };
 
     match custom.map(str::trim).filter(|c| !c.is_empty()) {
         Some(custom) => {
@@ -2612,8 +2638,13 @@ mod tests {
 
     #[test]
     fn prompt_substitutes_branches_without_custom() {
-        let p = build_pr_generation_prompt("develop", "1821-x", None);
+        let p = build_pr_generation_prompt("develop", "1821-x", None, None);
         assert!(p.contains("`1821-x`") && p.contains("`develop`"));
+        assert!(!p.contains("only. Its checkout"));
+        // A multi-repo workspace runs the agent above every repo: name this one.
+        let p = build_pr_generation_prompt("develop", "1821-x", Some("widgets"), None);
+        assert!(p.starts_with("This pull request is for the repository `widgets` only."));
+        assert!(p.contains("git -C widgets log --oneline develop..HEAD"));
         assert!(p.contains("```json"));
         // No leftover legacy PR placeholders from the built-in template.
         assert!(!p.contains("{pr_number}") && !p.contains("{pr_url}"));
@@ -2622,7 +2653,7 @@ mod tests {
     #[test]
     fn prompt_neutralizes_legacy_custom_and_keeps_contract_last() {
         let legacy = "Update the PR that was just created. The PR number is #{pr_number} and the URL is {pr_url}. Use gh pr edit.";
-        let p = build_pr_generation_prompt("develop", "feat", Some(legacy));
+        let p = build_pr_generation_prompt("develop", "feat", Some("widgets"), Some(legacy));
         assert!(!p.contains("{pr_number}") && !p.contains("{pr_url}"));
         // The strict JSON contract from the template stays at the end.
         assert!(p.trim_end().ends_with("encode newlines as \\n."));
