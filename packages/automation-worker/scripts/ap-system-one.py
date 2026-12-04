@@ -732,6 +732,10 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
         scope = registry(ap, config, schedule=schedule)
         recorded_heads = schedule.get('tracked_reconcile_checkpoint', {}).get('heads', {})
         recorded_prs_match = isinstance(recorded_heads, dict)
+        # The agent updates the ledger heads to what it saw, which can be newer
+        # than the snapshot. Such PRs bind only if the worker's re-read also
+        # shows the PR group changed after the snapshot (see readback).
+        head_drift = False
         if recorded_prs_match:
             for url, record in recorded_heads.items():
                 pr = observed.get(pr_key(url), {})
@@ -739,10 +743,12 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
                 if state is None and pr.get('state') == 'closed':
                     state = plan.get('legacyTerminalStates', {}).get(pr['key'])
                 if (not isinstance(record, dict) or not isinstance(record.get('headRefOid'), str) or
-                        pr.get('head') != record['headRefOid'].lower() or
-                        state not in ('OPEN', 'CLOSED', 'MERGED') or record.get('state') != state):
+                        record.get('state') not in ('OPEN', 'CLOSED', 'MERGED') or
+                        state not in ('OPEN', 'CLOSED', 'MERGED')):
                     recorded_prs_match = False
                     break
+                if pr.get('head') != record['headRefOid'].lower() or record.get('state') != state:
+                    head_drift = True
         scope_keys = (scope.keys() | plan['scope'].keys()) - {'ignoreWorkspaces', 'tracked'}
         same_inputs = all(scope.get(key) == plan['scope'].get(key) for key in scope_keys)
         observed_tracked = all(f"{pr['repository']}#{pr['number']}" in observed for pr in scope['tracked'])
@@ -757,10 +763,13 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
             if (isinstance(mismatches, list) and all(key in versions for key in mismatches) and
                     isinstance(reviewed, dict) and not set(reviewed) & set(mismatches) and
                     all(key in versions and versions[key] == version for key, version in reviewed.items())):
-                if reviewed == versions:
+                drifted = set(mismatches) | ({'prs'} if head_drift else set())
+                if 'prs' in reviewed and head_drift:
+                    pass  # The agent confirmed the snapshot PRs but recorded other heads.
+                elif reviewed == versions:
                     evidence.update(fingerprint=plan['fingerprint'], acknowledgedFingerprint=plan['fingerprint'])
                 elif plan.get('auditReadbackSupported') is True:
-                    readback = readback_full_audit(ap, plan, scope, checked, versions, reviewed, set(mismatches))
+                    readback = readback_full_audit(ap, plan, scope, checked, versions, reviewed, drifted)
                     if readback:
                         current = ap['load'](ap['SCHED'], {})
                         if (registry(ap, config, schedule=current) == scope and

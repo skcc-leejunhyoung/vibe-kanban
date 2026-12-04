@@ -646,7 +646,9 @@ class PeriodicTests(unittest.TestCase):
             ('agent_observed_conflict', {'auditMismatches': ['issues']}, {}, True, False),
             ('agent_wrong_version', {'auditReviewed': {'prs': 'e' * 64}}, {}, False, False),
             ('head_changed_during_readback', {}, {}, True, False),
-            ('different_terminal_state', {}, {}, False, False),
+            ('different_terminal_state', {}, {}, True, False),
+            ('ledger_head_after_snapshot', {},
+             {'status': 'changed', 'fingerprint': 'a' * 64, 'auditVersions': {**versions, 'prs': 'e' * 64}}, True, True),
             ('missing_previous_terminal_proof', {}, {}, False, False),
         ]
         with patch.dict(os.environ, VK_SESSION_ID=task['session'], VK_EXECUTION_ID=task['exec']):
@@ -657,7 +659,9 @@ class PeriodicTests(unittest.TestCase):
                     race = name == 'head_changed_during_readback'
                     values['schedule']['tracked_reconcile_checkpoint'] = (
                         {'heads': {pr_url: {'headRefOid': pr_head, 'state': 'CLOSED'}}}
-                        if name == 'different_terminal_state' else terminal)
+                        if name == 'different_terminal_state' else
+                        {'heads': {pr_url: {'headRefOid': 'f' * 40, 'state': 'MERGED'}}}
+                        if name == 'ledger_head_after_snapshot' else terminal)
                     result_path.write_text(json.dumps({**result, **evidence_changes}))
                     checked_plan = {**plan, 'legacyTerminalStates': {}} if name == 'missing_previous_terminal_proof' else plan
                     self.assertEqual(adapter.checkpoint_full(self.ap, self.config, result_path, checked_plan), 0)
@@ -667,7 +671,8 @@ class PeriodicTests(unittest.TestCase):
                     if bound:
                         bound_path, bound_evidence = checkpoint_path, evidence
                         self.assertEqual(evidence['acknowledgedFingerprint'], plan['fingerprint'])
-                        drift = {'drifted': evidence_changes['auditMismatches']} if evidence_changes else {}
+                        drift = ({'drifted': evidence_changes['auditMismatches']} if evidence_changes else
+                                 {'drifted': ['prs']} if name == 'ledger_head_after_snapshot' else {})
                         self.assertEqual(evidence['auditReadback'], {'checkedAt': stamp.isoformat(), 'versions': versions, **drift})
                     else:
                         self.assertNotIn('acknowledgedFingerprint', evidence)
