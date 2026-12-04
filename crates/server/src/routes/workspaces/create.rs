@@ -921,16 +921,7 @@ async fn create_and_start_workspace_inner(
         {
             Ok(true) => {
                 executor_config.permission_policy = Some(PermissionPolicy::DontAsk);
-                let note = db::models::tag::Tag::content_named(
-                    &deployment.db().pool,
-                    vibe_orchestrator::CODING_TEMPLATE,
-                )
-                .await
-                .unwrap_or_default();
-                workspace_prompt = vibe_orchestrator::with_coding_preamble_note(
-                    &workspace_prompt,
-                    note.as_deref(),
-                );
+                workspace_prompt = vibe_orchestrator::with_coding_preamble(&workspace_prompt);
                 tracing::info!(
                     "vibe: enabled automated workflow for issue {}",
                     linked.issue_id
