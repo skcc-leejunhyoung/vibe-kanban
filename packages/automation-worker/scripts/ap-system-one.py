@@ -28,6 +28,7 @@ SHA256 = re.compile(r'[0-9a-f]{64}')
 UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I)
 AGENT_AUDIT_INTERVAL = dt.timedelta(hours=2)
 PARTIAL_MAX_AGE = dt.timedelta(minutes=30)
+CLOCK_SKEW = dt.timedelta(seconds=30)
 READ_REPOSITORY_LIMIT = 16   # the worker's cap on read-only repositories
 LAUNCHER_MARKER = '# ap-system-one managed launcher'
 
@@ -664,26 +665,27 @@ def readback_full_audit(ap, plan, scope, checked, versions, reviewed, mismatches
     report = ap['api']('/api/automation/autopilot/reconcile/verify-audit',
                        {**scope, 'verifyAuditFingerprint': plan['fingerprint']}, timeout=110)
     if not isinstance(report, dict) or not isinstance(report.get('checkedAt'), str):
-        return None
+        return 'readback_unavailable'
     current = report.get('auditVersions')
     if report.get('status') == 'verified':
         if report.get('fingerprint') != plan['fingerprint'] or current != versions:
-            return None
+            return 'readback_mismatch'
     elif report.get('status') != 'changed' or not isinstance(current, dict) or set(current) != set(versions):
-        return None
+        return f"readback_{report.get('status')}"
     # ponytail: group-level drift test; a worker error inside a group that also drifted
     # passes until the next scheduled audit. Per-item comparison if that matters.
     for key, version in versions.items():
         if key in reviewed:
             continue
         if (key in mismatches) == (current[key] == version):
-            return None
+            return f'readback_group_{key}'
     verified_at = ap['parse'](report['checkedAt'])
     now = ap['now']()
-    if verified_at and checked <= verified_at <= now < checked + PARTIAL_MAX_AGE:
+    # The worker container's clock can run slightly ahead of this host's.
+    if verified_at and checked <= verified_at <= now + CLOCK_SKEW and now < checked + PARTIAL_MAX_AGE:
         return {'checkedAt': report['checkedAt'], 'versions': versions,
                 **({'drifted': sorted(mismatches)} if mismatches else {})}
-    return None
+    return 'readback_time'
 
 
 def legacy_terminal_states(prs, recorded_heads):
@@ -755,29 +757,46 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
         same_inputs = all(scope.get(key) == plan['scope'].get(key) for key in scope_keys)
         observed_tracked = all(f"{pr['repository']}#{pr['number']}" in observed for pr in scope['tracked'])
         coverage = result.get('coverage')
-        if (same_inputs and observed_tracked and recorded_prs_match and checked and
-                dt.timedelta() <= ap['now']() - checked < PARTIAL_MAX_AGE and
-                matches_coverage(scope, coverage) and set(coverage['repositories']) == set(plan['coverage']['repositories']) and
-                all(observed.get(pr_key(row['pr_url']), {}).get('head') == row['head'] for row in result['board_findings'])):
+        board_heads_match = all(observed.get(pr_key(row['pr_url']), {}).get('head') == row['head'] for row in result['board_findings'])
+        skip = ('scope_changed' if not same_inputs else 'tracked_unobserved' if not observed_tracked else
+                'ledger_heads' if not recorded_prs_match else
+                'stale_plan' if not (checked and dt.timedelta() <= ap['now']() - checked < PARTIAL_MAX_AGE) else
+                'coverage' if not (matches_coverage(scope, coverage) and
+                                   set(coverage['repositories']) == set(plan['coverage']['repositories'])) else
+                'board_heads' if not board_heads_match else None)
+        if skip is None:
             versions = {key: group['version'] for key, group in audit.items()}
             reviewed = result.get('auditReviewed', {})
             mismatches = result.get('auditMismatches', [])
+            skip = 'audit_report'
             if (isinstance(mismatches, list) and all(key in versions for key in mismatches) and
                     isinstance(reviewed, dict) and not set(reviewed) & set(mismatches) and
                     all(key in versions and versions[key] == version for key, version in reviewed.items())):
                 drifted = set(mismatches) | ({'prs'} if head_drift else set())
                 if 'prs' in reviewed and head_drift:
-                    pass  # The agent confirmed the snapshot PRs but recorded other heads.
+                    skip = 'reviewed_prs_but_ledger_drift'
                 elif reviewed == versions:
+                    skip = None
                     evidence.update(fingerprint=plan['fingerprint'], acknowledgedFingerprint=plan['fingerprint'])
-                elif plan.get('auditReadbackSupported') is True:
+                elif plan.get('auditReadbackSupported') is not True:
+                    skip = 'readback_unsupported'
+                else:
                     readback = readback_full_audit(ap, plan, scope, checked, versions, reviewed, drifted)
-                    if readback:
+                    if not isinstance(readback, dict):
+                        skip = readback
+                    else:
                         current = ap['load'](ap['SCHED'], {})
-                        if (registry(ap, config, schedule=current) == scope and
-                                current.get('tracked_reconcile_checkpoint', {}).get('heads', {}) == recorded_heads):
+                        if registry(ap, config, schedule=current) != scope:
+                            skip = 'registry_changed_during_readback'
+                        elif current.get('tracked_reconcile_checkpoint', {}).get('heads', {}) != recorded_heads:
+                            skip = 'ledger_heads_changed_during_readback'
+                        else:
+                            skip = None
                             evidence.update(fingerprint=plan['fingerprint'], acknowledgedFingerprint=plan['fingerprint'],
                                             auditReadback=readback)
+        if skip:
+            # Why the baseline stays unbound; read from the official evidence.
+            evidence['auditBindSkipped'] = skip
     return write_checkpoint(ap, config, 'reconcile-board-' if board_only else 'reconcile-full-', evidence, task)
 
 

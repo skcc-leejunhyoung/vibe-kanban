@@ -775,6 +775,7 @@ class PeriodicTests(unittest.TestCase):
             ('dispute_without_worker_change', {'auditMismatches': ['hosts']},
              {'status': 'changed', 'fingerprint': 'a' * 64, 'auditVersions': {**versions, 'prs': 'e' * 64}}, True, False),
             ('unchecked_group_changed', {}, {'status': 'changed', 'auditVersions': {**versions, 'hosts': 'e' * 64}}, True, False),
+            ('worker_clock_slightly_ahead', {}, {'checkedAt': (stamp + dt.timedelta(seconds=5)).isoformat()}, True, True),
             ('matching', {}, {}, True, True),
             ('missing_mismatch_report', {'auditMismatches': None}, {}, False, False),
             ('wrong_group_version', {}, {'auditVersions': {**versions, 'hosts': 'e' * 64}}, True, False),
@@ -810,10 +811,11 @@ class PeriodicTests(unittest.TestCase):
                         self.assertEqual(evidence['acknowledgedFingerprint'], plan['fingerprint'])
                         drift = ({'drifted': evidence_changes['auditMismatches']} if evidence_changes else
                                  {'drifted': ['prs']} if name == 'ledger_head_after_snapshot' else {})
-                        self.assertEqual(evidence['auditReadback'], {'checkedAt': stamp.isoformat(), 'versions': versions, **drift})
+                        self.assertEqual(evidence['auditReadback'], {'checkedAt': response['checkedAt'], 'versions': versions, **drift})
                     else:
                         self.assertNotIn('acknowledgedFingerprint', evidence)
                         self.assertNotIn('auditReadback', evidence)
+                        self.assertTrue(evidence.get('auditBindSkipped'))
 
         os.utime(bound_path, (stamp.timestamp(), stamp.timestamp()))
         values[bound_path] = bound_evidence
