@@ -1307,15 +1307,22 @@ def install_dispatch_tracking(ap, config):
                         and ref.endswith('#' + str(args.pr).lstrip('#'))
                         and REPOSITORY.fullmatch(ref.split('#')[0])]
             resolved, _ = dispatch_repositories({'send': row}, review_rows, {}, config)
+            lookup_error = None
             if not resolved and not matching and not row.get('repo') and 'target_space' in ap:
                 workspace, _ = ap['target_space'](args.session, args.host)
-                if workspace:
-                    summary = ap['vk']('ws', 'summary', workspace, *ap['HOSTS'][args.host])
-                    if isinstance(summary, dict):
-                        row['repo'] = linked_pr_repository(summary, args.pr)
-                        resolved, _ = dispatch_repositories({'send': row}, review_rows, {}, config)
+                summary = ap['vk']('ws', 'summary', workspace, *ap['HOSTS'][args.host]) if workspace else None
+                if not workspace:
+                    # A relay error or timeout looks the same as a missing link unless it is reported.
+                    lookup_error = '대상 세션의 워크스페이스를 찾지 못함(세션 없음 또는 호스트 조회 실패, 응답 확인 후 재시도)'
+                elif not isinstance(summary, dict) or summary.get('error'):
+                    detail = summary.get('error') if isinstance(summary, dict) else summary
+                    lookup_error = f'워크스페이스 {workspace} 요약 조회 실패: {str(detail)[:300]}'
+                else:
+                    row['repo'] = linked_pr_repository(summary, args.pr)
+                    resolved, _ = dispatch_repositories({'send': row}, review_rows, {}, config)
             if not resolved:
-                ap['out']({'ok': False, 'error': '대상 PR 저장소를 검증할 수 없음: 공식 리뷰 연결 또는 검증된 --repo 필요'})
+                ap['out']({'ok': False, 'error': f'대상 PR 저장소를 검증할 수 없음: {lookup_error}' if lookup_error
+                           else '대상 PR 저장소를 검증할 수 없음: 공식 리뷰 연결 또는 검증된 --repo 필요'})
                 return 1
             repository = resolved['send']['repo']
             if not args.auto and not args.manual and args.repo:

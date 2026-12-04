@@ -162,6 +162,35 @@ class DispatchTrackingTests(unittest.TestCase):
         self.assertIs(ap['guarded_send'], guarded_send)
         self.assertIs(ap['save'], save)
 
+    def test_workspace_lookup_failure_is_reported_instead_of_missing_link(self):
+        session = '20000000-0000-4000-8000-000000000002'
+        errors, sent, calls = [], [], []
+        summary = {'error': 'relay 502'}
+        workspace = 'w-1'
+        ap = {'AP': 'state', 'DISPATCH': 'dispatch', 'SCHED': 'schedule', 'HOSTS': {'machine': []},
+              'load': lambda path, default: {'reviews': {}} if path.endswith('pr-reviews.json') else default,
+              'locked': lambda _: contextlib.nullcontext(), 'autopilot': lambda: {'session': 'autopilot'},
+              'out': errors.append, 'guarded_send': None, 'save': None,
+              'target_space': lambda *_: (workspace, 'review/w-1'),
+              'vk': lambda *_: calls.append(_) or summary,
+              'cmd_send': lambda args: sent.append(args) or 0}
+        adapter.install_dispatch_tracking(ap, {})
+        args = SimpleNamespace(pr='27', head='a' * 40, session=session, host='machine', auto=None,
+                               manual=None, repo=None, dry_run=True)
+        self.assertEqual(ap['cmd_send'](args), 1)
+        self.assertIn('요약 조회 실패: relay 502', errors[-1]['error'])
+        workspace = None
+        calls.clear()
+        self.assertEqual(ap['cmd_send'](args), 1)
+        self.assertIn('워크스페이스를 찾지 못함', errors[-1]['error'])
+        self.assertEqual(calls, [])
+        workspace, summary = 'w-1', {'pr_url': 'https://github.com/synthetic/widgets/pull/27'}
+        self.assertEqual(ap['cmd_send'](args), 0)
+        self.assertEqual(len(sent), 1)
+        summary = {'pr_url': None}
+        self.assertEqual(ap['cmd_send'](args), 1)
+        self.assertIn('공식 리뷰 연결 또는 검증된 --repo 필요', errors[-1]['error'])
+
     def test_launcher_routes_direct_send_and_existing_adapter_gate(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get('VK_SCRATCH_DIR') or None) as folder:
             path = Path(folder, 'ap')
