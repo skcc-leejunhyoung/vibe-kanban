@@ -696,6 +696,8 @@ class PeriodicTests(unittest.TestCase):
             recorded['state'] = 'CLOSED'
             self.assertEqual(adapter.checkpoint_full(self.ap, self.config, result_path, plan), 0)
             recorded['state'] = 'OPEN'
+            # The delegated agent's own re-review dispatch changes the registry mid-run.
+            values['dispatch']['requests']['synthetic-rereview'] = {'pr': 17, 'repo': 'synthetic/widgets', 'status': 'started'}
             self.assertEqual(adapter.checkpoint_full(self.ap, self.config, result_path, plan), 0)
             stale = (self.ap['now']() - dt.timedelta(minutes=2)).timestamp()
             os.utime(result_path, (stale, stale))

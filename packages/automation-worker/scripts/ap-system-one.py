@@ -749,7 +749,9 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
                     break
                 if pr.get('head') != record['headRefOid'].lower() or record.get('state') != state:
                     head_drift = True
-        scope_keys = (scope.keys() | plan['scope'].keys()) - {'ignoreWorkspaces', 'tracked'}
+        # The delegated agent dispatches re-reviews itself, so the registry
+        # changes during the run; the worker diffs it on the next poll.
+        scope_keys = (scope.keys() | plan['scope'].keys()) - {'ignoreWorkspaces', 'tracked', 'registryHash', 'registryIndex'}
         same_inputs = all(scope.get(key) == plan['scope'].get(key) for key in scope_keys)
         observed_tracked = all(f"{pr['repository']}#{pr['number']}" in observed for pr in scope['tracked'])
         coverage = result.get('coverage')
