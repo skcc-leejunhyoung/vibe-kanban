@@ -631,6 +631,9 @@ impl FollowUpSteps for Live {
                         repo.name
                     )
                 })?;
+            if base.unchanged {
+                continue;
+            }
             let decision = decide_pr(
                 &repo.name,
                 &merges,

@@ -6927,6 +6927,7 @@ done
                 repo_id: repo.id,
                 base_branch: "integration".into(),
                 target_branch: "main".into(),
+                unchanged: false,
             }],
         };
         VibeRun::begin_review(&pool, workspace.id, review.id, Some(&pr))

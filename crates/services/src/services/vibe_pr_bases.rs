@@ -132,11 +132,36 @@ pub async fn resolve(
     if saved.is_some_and(|bases| bases.len() != repos.len()) {
         return Err("Workspace repositories changed. Confirm PR bases for every repository, then retry with pr_bases.".into());
     }
+    // A multi-repo run that changed only some repositories opens pull requests
+    // for those; the untouched ones need no PR base. With nothing changed
+    // anywhere every repository is checked as before.
+    let mut untouched = Vec::with_capacity(repos.len());
+    for repo in &repos {
+        let merges = Merge::find_by_workspace_and_repo_id(pool, workspace.id, repo.repo.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        untouched.push(
+            merges.is_empty()
+                && git
+                    .get_branch_status(&repo.repo.path, &workspace.branch, &repo.target_branch)
+                    .is_ok_and(|(ahead, _)| ahead == 0),
+        );
+    }
+    let skip_untouched = untouched.iter().any(|u| !u);
     let mut bases = Vec::new();
-    for repo in repos {
+    for (repo, untouched) in repos.into_iter().zip(untouched) {
         let target = git
             .local_target_branch_name(&repo.repo.path, &repo.target_branch)
             .map_err(|e| format!("{}: {e}", repo.repo.name))?;
+        if skip_untouched && untouched {
+            bases.push(PrBase {
+                repo_id: repo.repo.id,
+                base_branch: repo.target_branch.clone(),
+                target_branch: target,
+                unchanged: true,
+            });
+            continue;
+        }
         let merges = Merge::find_by_workspace_and_repo_id(pool, workspace.id, repo.repo.id)
             .await
             .map_err(|e| e.to_string())?;
@@ -187,6 +212,7 @@ pub async fn resolve(
             repo_id: repo.repo.id,
             base_branch: base.to_string(),
             target_branch: target,
+            unchanged: false,
         });
     }
     Ok(bases)
@@ -211,6 +237,7 @@ pub async fn validate(
 }
 
 /// Freeze the raw merge targets checked against the run, including remote refs.
+/// Repositories the run left unchanged are not merged and not returned.
 pub async fn confirmed_merge_repos(
     pool: &SqlitePool,
     git: &GitService,
@@ -226,7 +253,14 @@ pub async fn confirmed_merge_repos(
                 .into(),
         );
     }
-    for repo in &repos {
+    let mut merged = Vec::with_capacity(repos.len());
+    for repo in repos {
+        if bases
+            .iter()
+            .any(|base| base.repo_id == repo.repo.id && base.unchanged)
+        {
+            continue;
+        }
         let target = git
             .local_target_branch_name(&repo.repo.path, &repo.target_branch)
             .map_err(|e| e.to_string())?;
@@ -239,8 +273,9 @@ pub async fn confirmed_merge_repos(
                 repo.repo.name
             ));
         }
+        merged.push(repo);
     }
-    Ok(repos)
+    Ok(merged)
 }
 
 #[cfg(test)]
@@ -391,6 +426,56 @@ mod tests {
                 .unwrap()
                 .unwrap()
         }
+    }
+
+    #[tokio::test]
+    async fn an_untouched_repo_of_a_multi_repo_run_gets_no_merge_or_pr() {
+        let f = Fixture::new().await;
+        let other = Fixture::add_repo(&f.pool, &f.workspace, f.dir.path(), "gadgets").await;
+        for repo in [&f.repo, &other] {
+            git(
+                &repo.path,
+                &["branch", "-f", "integration-base", "integration"],
+            );
+        }
+        sqlx::query("UPDATE repos SET default_target_branch = 'integration-base'")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        // Nothing changed anywhere: every repository is still checked.
+        assert!(
+            f.resolve(None, None, false)
+                .await
+                .unwrap()
+                .iter()
+                .all(|b| !b.unchanged)
+        );
+
+        // Only `widgets` has work: `gadgets` needs no base, merge or PR.
+        git(&f.repo.path, &["checkout", "-q", "vk/work"]);
+        git(
+            &f.repo.path,
+            &["commit", "--allow-empty", "-m", "Synthetic work"],
+        );
+        git(&f.repo.path, &["checkout", "-q", "integration"]);
+        let bases = f.resolve(None, None, false).await.unwrap();
+        let unchanged = |id| bases.iter().find(|b| b.repo_id == id).unwrap().unchanged;
+        assert!(!unchanged(f.repo.id) && unchanged(other.id));
+        let merged = confirmed_merge_repos(&f.pool, &f.git, &f.workspace, &bases)
+            .await
+            .unwrap();
+        assert_eq!(
+            merged.iter().map(|r| r.repo.id).collect::<Vec<_>>(),
+            vec![f.repo.id]
+        );
+        // The saved bases keep validating the same way at the merge.
+        let run = f.start(bases.clone()).await;
+        assert_eq!(
+            validate(&f.pool, &f.git, &f.workspace, &run, false)
+                .await
+                .unwrap(),
+            bases
+        );
     }
 
     #[tokio::test]

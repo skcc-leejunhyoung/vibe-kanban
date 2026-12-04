@@ -691,7 +691,13 @@ export type VibeRetryRequest = { pr_bases?: Array<PrBaseSelection>, };
 
 export type PrBaseSelection = { repo_id: string, base_branch: string, };
 
-export type PrBase = { repo_id: string, base_branch: string, target_branch: string, };
+export type PrBase = { repo_id: string, base_branch: string, target_branch: string,
+/**
+ * A repository of a multi-repo run the work never touched (no commits
+ * past its target, nothing merged or opened): it gets no merge, push or
+ * pull request.
+ */
+unchanged: boolean, };
 
 export type ReviewError = { "type": "process_already_running" } | { "type": "no_linked_issue" } | { "type": "nothing_to_merge" };
 

@@ -93,6 +93,11 @@ pub struct PrBase {
     pub repo_id: Uuid,
     pub base_branch: String,
     pub target_branch: String,
+    /// A repository of a multi-repo run the work never touched (no commits
+    /// past its target, nothing merged or opened): it gets no merge, push or
+    /// pull request.
+    #[serde(default)]
+    pub unchanged: bool,
 }
 
 /// A merge waiting for its next try.
@@ -777,6 +782,7 @@ mod tests {
             repo_id: Uuid::nil(),
             base_branch: "main".into(),
             target_branch: "feature/example".into(),
+            unchanged: false,
         }];
         // A stale generation, or a run not merged yet, does not move.
         assert!(
@@ -1069,6 +1075,7 @@ mod tests {
                 repo_id: Uuid::nil(),
                 base_branch: branch.into(),
                 target_branch: "feature/example".into(),
+                unchanged: false,
             }]
         };
         let first = base("integration");
