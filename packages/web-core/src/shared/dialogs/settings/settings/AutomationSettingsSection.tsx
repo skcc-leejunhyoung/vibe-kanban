@@ -607,6 +607,18 @@ function AgentAccessCard() {
   );
 }
 
+// Runs right before every agent turn starts; its answer is added to that
+// turn's prompt only (see the worker's prompt-hooks.mjs).
+const PROMPT_HOOK_HELP =
+  'Runs right before each agent turn. event: kind (initial/follow_up/review), prompt, executor, variant, workspace {id, name, branch, issueId}, session {id, name, ephemeral}, repos [{name, targetBranch}], vibe {phase} | null, issue {projectId, title, tags} | null. Return { prepend, append } to add text to this turn only; ctx.actions.vibe.hostApi(method, "/api/...", body) calls the host that runs the turn.';
+
+const PROMPT_HOOK_EXAMPLE = `async function handle(event, ctx) {
+  const issue = event.issue;
+  if (!issue || issue.projectId !== '<project id>') return;
+  if (!issue.tags.includes('vibe') || event.kind === 'review') return;
+  return { append: 'Extra instructions for this project' };
+}`;
+
 export function AutomationSettingsSection() {
   const { t } = useTranslation('settings');
   const machineClient = useSettingsMachineClient();
@@ -2009,8 +2021,20 @@ export function AutomationSettingsSection() {
                   { value: 'condition', label: 'Routine condition' },
                   { value: 'github_issue_sync', label: 'GitHub issue sync' },
                   { value: 'vibe_flow', label: 'Vibe flow' },
+                  { value: 'prompt_hook', label: 'Prompt hook' },
                 ]}
-                onChange={(kind) => setRule({ ...rule, kind })}
+                onChange={(kind) =>
+                  setRule({
+                    ...rule,
+                    kind,
+                    // A new prompt hook starts from the example, not the
+                    // event-logging starter.
+                    script:
+                      rule.isNew && kind === 'prompt_hook'
+                        ? PROMPT_HOOK_EXAMPLE
+                        : rule.script,
+                  })
+                }
               />
             </SettingsField>
             {rule.kind === 'github_issue_sync' ? (
@@ -2034,10 +2058,18 @@ export function AutomationSettingsSection() {
             ) : (
               <SettingsField
                 label={t('settings.automation.fields.script', 'Rule script')}
+                description={
+                  rule.kind === 'prompt_hook' ? PROMPT_HOOK_HELP : undefined
+                }
               >
                 <SettingsTextarea
                   value={rule.script}
                   onChange={(v) => setRule({ ...rule, script: v })}
+                  placeholder={
+                    rule.kind === 'prompt_hook'
+                      ? PROMPT_HOOK_EXAMPLE
+                      : undefined
+                  }
                   rows={16}
                   monospace
                 />
