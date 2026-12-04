@@ -40,6 +40,7 @@ const functions = [
   'routineConditionMatches',
   'runRule',
   'createRuleContext',
+  'hostBridgeRequest',
 ]
   .map(productionFunction)
   .join('\n');
@@ -945,6 +946,18 @@ test('condition rules can read their bound host while mutation and HTTP actions 
     ctx.actions.vibe.hostBridgeGet('/api/state-read'),
     /identity mismatch/
   );
+});
+
+test('a rule calls any host API on its bound host through hostApi', async () => {
+  const h = harness();
+  const ctx = h.ruleContext({}, { targetHostId: 'host', connectorId: 'vibe' });
+  await ctx.actions.vibe.hostApi('post', '/api/state-read', { synthetic: true });
+  const call = h.calls.at(-1);
+  assert.equal(call.method, 'POST');
+  assert.equal(call.endpoint, '/api/state-read');
+  await assert.rejects(ctx.actions.vibe.hostApi('GET', 'https://other.invalid/api/x'), /relative/);
+  h.hostId = 'synthetic-wrong-host';
+  await assert.rejects(ctx.actions.vibe.hostApi('GET', '/api/state-read'), /identity mismatch/);
 });
 
 test('host condition reads preserve the original source connector and target fields', async () => {

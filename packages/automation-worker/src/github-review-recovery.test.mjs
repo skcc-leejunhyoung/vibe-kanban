@@ -78,6 +78,7 @@ const names = [
   "runRules",
   "runRule",
   "createRuleContext",
+  "hostBridgeRequest",
   "pollGithub",
   "startGithubIssueSync",
   "pollGithubPrComments",

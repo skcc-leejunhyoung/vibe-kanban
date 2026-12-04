@@ -1,4 +1,5 @@
 import { createNotificationRouting } from './notification-routing.mjs';
+import { createPromptHooks, issueContext } from './prompt-hooks.mjs';
 import { RULES, TRIAGE_VERSION, createTriage, isCandidate, pruneJournal } from './autopilot-triage.mjs';
 import {
   GithubBudgetLow,
@@ -484,6 +485,12 @@ let autopilotTriageJournal = {};
 const autopilotSessionCache = new Map();
 const triageResolverCache = new Map();
 let artifactChannels = createArtifactChannels({ state, persist: () => persistState(true), runRule });
+const runPromptHooks = createPromptHooks({
+  rules: () => state.rules,
+  runRule,
+  fetchIssue: fetchPromptHookIssue,
+  log,
+});
 
 if (process.argv.includes('--self-test')) {
   await testGithubIssueReconcile();
@@ -882,6 +889,11 @@ async function route(req, res) {
 
   if (url.pathname === '/api/github/issues/link' && req.method === 'POST') {
     sendJson(res, 200, await linkGithubIssue(await readBodyJson(req)));
+    return;
+  }
+
+  if (url.pathname === '/api/hooks/prompt' && req.method === 'POST') {
+    sendJson(res, 200, await runPromptHooks(await readBodyJson(req)));
     return;
   }
 
@@ -2898,6 +2910,7 @@ function undeliveredGithubReviewRules(source, pr) {
       rule.kind !== 'condition' &&
       // Vibe runs' own events only: never a GitHub PR's delivery to await.
       rule.kind !== 'vibe_flow' &&
+      rule.kind !== 'prompt_hook' &&
       shouldRunGithubIssueSyncRule(rule, { connectorId: source.id }) &&
       source.config.reviewPrRuleReceipts?.[`${key}:${rule.id}`] !==
         githubReviewRuleVersion(rule)
@@ -5994,7 +6007,8 @@ async function slackPermalink(token, channel, messageTs) {
 
 async function runRules(event) {
   for (const rule of state.rules) {
-    if (!rule.enabled || rule.kind === 'condition') continue;
+    // Prompt hooks answer a host's spawn synchronously (/api/hooks/prompt).
+    if (!rule.enabled || rule.kind === 'condition' || rule.kind === 'prompt_hook') continue;
     if (
       event.source === 'github' &&
       event.type === 'pr' &&
@@ -6465,6 +6479,43 @@ async function runRule(rule, event, conditionOnly = false, hostBinding = event) 
   return result;
 }
 
+// A rule's host call goes to the host its event is bound to, after checking
+// the bridge really answers as that host.
+async function hostBridgeRequest(hostBinding, method, apiPath, body) {
+  if (!hostBinding?.targetHostId || !hostBinding.connectorId)
+    throw new Error('Host calls require a bound routine or hook');
+  const connector = findConnector(hostBinding.connectorId);
+  const bridge = connector.config?.hostBridges?.[hostBinding.targetHostId];
+  if (!connector.enabled || connector.type !== 'vibe_kanban' || !bridge?.baseUrl)
+    throw new Error('Routine host is unavailable');
+  const url = new URL(apiPath, bridge.baseUrl);
+  if (typeof apiPath !== 'string' || !apiPath.startsWith('/api/') ||
+    url.origin !== new URL(bridge.baseUrl).origin || !url.pathname.startsWith('/api/'))
+    throw new Error('Host calls require a relative /api/ path');
+  const host = await vibeApi(connector, 'GET', '/api/automation-actions/status', undefined, bridge.baseUrl);
+  if (host?.hostId !== hostBinding.targetHostId) throw new Error('Routine host identity mismatch');
+  return vibeApi(connector, method, apiPath, method === 'GET' ? undefined : body, bridge.baseUrl);
+}
+
+async function fetchPromptHookIssue(connectorId, issueId) {
+  const connector = findConnector(connectorId);
+  if (!connector.enabled || connector.type !== 'vibe_kanban') return null;
+  let issue;
+  try {
+    const response = await vibeApi(connector, 'GET', `/v1/issues/${encodeURIComponent(issueId)}`);
+    issue = response?.data || response;
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
+  if (!issue?.project_id) return null;
+  const [tags, links] = await Promise.all([
+    vibeApi(connector, 'GET', `/v1/tags?project_id=${encodeURIComponent(issue.project_id)}`),
+    vibeApi(connector, 'GET', `/v1/issue_tags?issue_id=${encodeURIComponent(issueId)}`),
+  ]);
+  return issueContext(issue, tags?.tags, links?.issue_tags);
+}
+
 function createRuleContext(rule, event, conditionOnly = false, hostBinding = event) {
   const context = {
     log: (level, message, meta = {}) =>
@@ -6476,21 +6527,11 @@ function createRuleContext(rule, event, conditionOnly = false, hostBinding = eve
     },
     actions: {
       vibe: {
-        hostBridgeGet: async (apiPath) => {
-          if (!hostBinding?.targetHostId || !hostBinding.connectorId)
-            throw new Error('Host reads require a bound routine');
-          const connector = findConnector(hostBinding.connectorId);
-          const bridge = connector.config?.hostBridges?.[hostBinding.targetHostId];
-          if (!connector.enabled || connector.type !== 'vibe_kanban' || !bridge?.baseUrl)
-            throw new Error('Routine host is unavailable');
-          const url = new URL(apiPath, bridge.baseUrl);
-          if (typeof apiPath !== 'string' || !apiPath.startsWith('/api/') ||
-            url.origin !== new URL(bridge.baseUrl).origin || !url.pathname.startsWith('/api/'))
-            throw new Error('Host reads require a relative /api/ path');
-          const host = await vibeApi(connector, 'GET', '/api/automation-actions/status', undefined, bridge.baseUrl);
-          if (host?.hostId !== hostBinding.targetHostId) throw new Error('Routine host identity mismatch');
-          return vibeApi(connector, 'GET', apiPath, undefined, bridge.baseUrl);
-        },
+        hostBridgeGet: (apiPath) => hostBridgeRequest(hostBinding, 'GET', apiPath),
+        // Any host API call ("vk" features) on the bound host, e.g. a prompt
+        // hook's event.hostId. Rules are trusted code; the path stays /api/.
+        hostApi: (method, apiPath, body) =>
+          hostBridgeRequest(hostBinding, String(method || 'GET').toUpperCase(), apiPath, body),
         readAgentUsage: async (agent) => {
           if (event.source !== 'routine' || !event.targetHostId || !['CLAUDE_CODE', 'CODEX'].includes(agent))
             throw new Error('Usage reads require a bound routine and a supported agent');

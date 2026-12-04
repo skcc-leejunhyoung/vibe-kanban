@@ -25,6 +25,7 @@ pub mod notification;
 pub mod notification_handoffs;
 pub mod oauth_credentials;
 pub mod pr_monitor;
+pub mod prompt_hooks;
 
 #[cfg(feature = "qa-mode")]
 pub mod qa_repos;

@@ -3135,6 +3135,99 @@ impl LocalContainerService {
     /// scheduled retry and on a manual retry; `retry` is the merge-retry
     /// budget already spent. A failure that may clear by itself (another
     /// checkout's edits, a git lock) is waited out here before it is reported.
+    /// The turn's prompt as the worker's `prompt_hook` rules extend it, or
+    /// `None` to spawn the action as stored (no rule, no worker, a script or a
+    /// native slash command).
+    async fn apply_prompt_hooks(
+        &self,
+        workspace: &Workspace,
+        process: &ExecutionProcess,
+        action: &ExecutorAction,
+    ) -> Option<ExecutorAction> {
+        use services::services::prompt_hooks::{self, *};
+        let (kind, prompt, config) = match action.typ() {
+            ExecutorActionType::CodingAgentInitialRequest(r) => {
+                ("initial", &r.prompt, &r.executor_config)
+            }
+            ExecutorActionType::CodingAgentFollowUpRequest(r) => {
+                ("follow_up", &r.prompt, &r.executor_config)
+            }
+            ExecutorActionType::ReviewRequest(r) => ("review", &r.prompt, &r.executor_config),
+            ExecutorActionType::ScriptRequest(_) => return None,
+        };
+        if parse_slash_command::<SlashCommandCall<'_>>(prompt).is_some() {
+            return None;
+        }
+        let pool = &self.db.pool;
+        let session = Session::find_by_id(pool, process.session_id).await.ok()??;
+        let ephemeral = Session::is_ephemeral(pool, session.id)
+            .await
+            .unwrap_or(false);
+        let repos = WorkspaceRepo::find_repos_with_target_branch_for_workspace(pool, workspace.id)
+            .await
+            .unwrap_or_default();
+        let vibe = VibeRun::find_by_workspace_id(pool, workspace.id)
+            .await
+            .ok()
+            .flatten()
+            .map(|run| PromptHookVibe {
+                phase: run.phase,
+                review_session_id: run.review_session_id,
+            });
+        let as_text = |value: serde_json::Value| value.as_str().map(str::to_string);
+        let request = PromptHookRequest {
+            host_id: prompt_hooks::host_id().to_string(),
+            kind,
+            prompt: prompt.clone(),
+            executor: action
+                .base_executor()
+                .and_then(|e| serde_json::to_value(e).ok())
+                .and_then(as_text),
+            variant: config.variant.clone(),
+            execution_id: process.id,
+            run_reason: serde_json::to_value(&process.run_reason)
+                .ok()
+                .and_then(as_text)
+                .unwrap_or_default(),
+            workspace: PromptHookWorkspace {
+                id: workspace.id,
+                name: workspace.name.clone(),
+                branch: workspace.branch.clone(),
+                in_place: workspace.in_place,
+                issue_id: workspace.task_id,
+            },
+            session: PromptHookSession {
+                id: session.id,
+                name: session.name.clone(),
+                executor: session.executor.clone(),
+                ephemeral,
+            },
+            repos: repos
+                .into_iter()
+                .map(|r| PromptHookRepo {
+                    id: r.repo.id,
+                    name: r.repo.name,
+                    path: r.repo.path.to_string_lossy().into_owned(),
+                    target_branch: r.target_branch,
+                })
+                .collect(),
+            vibe,
+        };
+        let result = prompt_hooks::ask(&request).await?;
+        let mut hooked = action.clone();
+        match &mut hooked.typ {
+            ExecutorActionType::CodingAgentInitialRequest(r) => r.prompt = result.apply(&r.prompt),
+            ExecutorActionType::CodingAgentFollowUpRequest(r) => r.prompt = result.apply(&r.prompt),
+            ExecutorActionType::ReviewRequest(r) => r.prompt = result.apply(&r.prompt),
+            ExecutorActionType::ScriptRequest(_) => return None,
+        }
+        tracing::info!(
+            execution_id = %process.id,
+            "prompt hooks extended the turn's prompt"
+        );
+        Some(hooked)
+    }
+
     async fn vibe_attempt_merge(
         &self,
         workspace: &Workspace,
@@ -4440,6 +4533,10 @@ impl ContainerService for LocalContainerService {
                 "Container ref not found for workspace"
             )))?;
         let current_dir = PathBuf::from(container_ref);
+        let hooked = self
+            .apply_prompt_hooks(workspace, execution_process, executor_action)
+            .await;
+        let executor_action = hooked.as_ref().unwrap_or(executor_action);
 
         let approvals_service: Arc<dyn ExecutorApprovalService> =
             match executor_action.base_executor() {
