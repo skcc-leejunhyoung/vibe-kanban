@@ -3130,11 +3130,6 @@ impl LocalContainerService {
         }
     }
 
-    /// Merge an approved run and report the outcome as a `vibe.merge_result`
-    /// event. Runs when the worker asks for the merge, on a waiting merge's
-    /// scheduled retry and on a manual retry; `retry` is the merge-retry
-    /// budget already spent. A failure that may clear by itself (another
-    /// checkout's edits, a git lock) is waited out here before it is reported.
     /// The turn's prompt as the worker's `prompt_hook` rules extend it, or
     /// `None` to spawn the action as stored (no rule, no worker, a script or a
     /// native slash command).
@@ -3228,6 +3223,11 @@ impl LocalContainerService {
         Some(hooked)
     }
 
+    /// Merge an approved run and report the outcome as a `vibe.merge_result`
+    /// event. Runs when the worker asks for the merge, on a waiting merge's
+    /// scheduled retry and on a manual retry; `retry` is the merge-retry
+    /// budget already spent. A failure that may clear by itself (another
+    /// checkout's edits, a git lock) is waited out here before it is reported.
     async fn vibe_attempt_merge(
         &self,
         workspace: &Workspace,

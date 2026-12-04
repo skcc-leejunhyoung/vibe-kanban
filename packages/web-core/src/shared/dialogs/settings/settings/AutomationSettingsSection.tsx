@@ -616,8 +616,13 @@ const PROMPT_HOOK_EXAMPLE = `async function handle(event, ctx) {
   const issue = event.issue;
   if (!issue || issue.projectId !== '<project id>') return;
   if (!issue.tags.includes('vibe') || event.kind === 'review') return;
+  // One-shot turns (PR text, spec intake) have their own output format.
+  if (event.session.ephemeral) return;
   return { append: 'Extra instructions for this project' };
 }`;
+
+const RULE_STARTER_SCRIPT =
+  'async function handle(event, ctx) {\n  ctx.log("info", "event received", { event });\n}';
 
 export function AutomationSettingsSection() {
   const { t } = useTranslation('settings');
@@ -1016,8 +1021,7 @@ export function AutomationSettingsSection() {
       kind: 'script',
       config: {},
       configText: '{}',
-      script:
-        'async function handle(event, ctx) {\n  ctx.log("info", "event received", { event });\n}',
+      script: RULE_STARTER_SCRIPT,
       isNew: true,
     });
 
@@ -2028,9 +2032,12 @@ export function AutomationSettingsSection() {
                     ...rule,
                     kind,
                     // A new prompt hook starts from the example, not the
-                    // event-logging starter.
+                    // event-logging starter (which would log every prompt);
+                    // a script already typed stays.
                     script:
-                      rule.isNew && kind === 'prompt_hook'
+                      rule.isNew &&
+                      kind === 'prompt_hook' &&
+                      rule.script === RULE_STARTER_SCRIPT
                         ? PROMPT_HOOK_EXAMPLE
                         : rule.script,
                   })
