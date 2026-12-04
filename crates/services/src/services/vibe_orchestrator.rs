@@ -224,6 +224,20 @@ pub fn with_coding_preamble(body: &str) -> String {
     format!("{body}{PREAMBLE_CODING}")
 }
 
+/// Host prompt template (`@vibe-coding`) appended after [`PREAMBLE_CODING`]
+/// on every coding turn of a run, when the host has one. Lets a host add its
+/// own standing rules (e.g. per-repository branch steps) without a release.
+pub const CODING_TEMPLATE: &str = "vibe-coding";
+
+/// [`with_coding_preamble`] plus the host's `@vibe-coding` template, if any.
+pub fn with_coding_preamble_note(body: &str, note: Option<&str>) -> String {
+    let prompt = with_coding_preamble(body);
+    match note.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(note) => format!("{prompt}\n\n[호스트 추가 지침]\n{note}"),
+        None => prompt,
+    }
+}
+
 /// Append the review self-report instruction to a prompt body.
 pub fn with_review_preamble(body: &str) -> String {
     format!("{body}{PREAMBLE_REVIEW}")
@@ -1051,5 +1065,19 @@ mod tests {
             assert_eq!(VibePhase::from_db_str(p.as_str()), Some(p));
         }
         assert_eq!(VibePhase::from_db_str("nonsense"), None);
+    }
+
+    #[test]
+    fn coding_note_is_appended_only_when_present() {
+        assert_eq!(
+            with_coding_preamble_note("x", None),
+            with_coding_preamble("x")
+        );
+        assert_eq!(
+            with_coding_preamble_note("x", Some("  ")),
+            with_coding_preamble("x")
+        );
+        let with = with_coding_preamble_note("x", Some("규칙"));
+        assert!(with.starts_with(&with_coding_preamble("x")) && with.ends_with("\n규칙"));
     }
 }

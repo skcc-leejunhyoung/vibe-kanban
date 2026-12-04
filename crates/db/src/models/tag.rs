@@ -37,6 +37,17 @@ impl Tag {
         .await
     }
 
+    /// Content of the template named `name`, if this host has one.
+    pub async fn content_named(
+        pool: &SqlitePool,
+        name: &str,
+    ) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar::<_, String>("SELECT content FROM tags WHERE tag_name = ? LIMIT 1")
+            .bind(name)
+            .fetch_optional(pool)
+            .await
+    }
+
     pub async fn find_by_id(pool: &SqlitePool, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as!(
             Tag,

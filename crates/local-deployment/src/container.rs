@@ -5063,9 +5063,15 @@ impl ContainerService for LocalContainerService {
                     ReviewTurn,
                     MergeRetry,
                 }
+                let coding_note = Tag::content_named(pool, vibe_orchestrator::CODING_TEMPLATE)
+                    .await
+                    .unwrap_or_default();
                 let (prompt, spends) = match kind {
                     PromptKind::Continue => (
-                        vibe_orchestrator::with_coding_preamble(vibe_orchestrator::PROMPT_CONTINUE),
+                        vibe_orchestrator::with_coding_preamble_note(
+                            vibe_orchestrator::PROMPT_CONTINUE,
+                            coding_note.as_deref(),
+                        ),
                         Spends::CodingTurn,
                     ),
                     PromptKind::PlanReview => {
@@ -5077,11 +5083,12 @@ impl ContainerService for LocalContainerService {
                             .find(|tag| tag.tag_name == vibe_orchestrator::PLAN_REVIEW_TEMPLATE)
                             .map(|tag| tag.content);
                         (
-                            vibe_orchestrator::with_coding_preamble(
+                            vibe_orchestrator::with_coding_preamble_note(
                                 &vibe_orchestrator::plan_review_prompt(
                                     template.as_deref(),
                                     run.task_id,
                                 ),
+                                coding_note.as_deref(),
                             ),
                             Spends::CodingTurn,
                         )
@@ -5116,7 +5123,10 @@ impl ContainerService for LocalContainerService {
                             )
                         } else {
                             (
-                                vibe_orchestrator::with_coding_preamble(&body),
+                                vibe_orchestrator::with_coding_preamble_note(
+                                    &body,
+                                    coding_note.as_deref(),
+                                ),
                                 Spends::CodingTurn,
                             )
                         }
