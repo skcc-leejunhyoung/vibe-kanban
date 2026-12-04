@@ -86,11 +86,19 @@ class ReviewPostingPromptTests(unittest.TestCase):
         prompt = self.send('@re-review 사용자 지시: GitHub 게시 금지, 채팅에만 보고.')
         self.assertIn('GitHub 게시 금지', prompt)
         rules = adapter.REVIEW_POSTING
-        for rule in ('명시적으로 금지했거나 게시 권한이 없으면', '최신 head와 기존 리뷰·스레드를 다시 본다',
-                     '변경 요청 리뷰를 한 번 게시하고 REVIEW_RESULT에 review_id', 'head가 바뀌었거나 모두 중복이면 게시하지 않고',
-                     'clean COMMENT를 게시하지 않는다', '승인을 지시받지 않은 회차는 approve 없이 head와 승인 가능 여부',
+        for rule in ('명시적으로 금지했거나 게시 권한이 없으면', '최신 전체 head SHA·이번 공식 요청 ID',
+                     '미해결로 남은 기존 지적이든', '다시 인라인으로 쓰지 않고', '중복이라는 이유로 게시를 생략하지 않는다',
+                     '이미 GitHub에 있으면 다시 게시하지 않고', 'blocked, review_id null', '빈 COMMENT를 게시하지 않는다', '승인을 지시받지 않은 회차는 approve 없이 head와 승인 가능 여부',
                      '소스 수정·커밋·push·머지는 하지 않고'):
             self.assertIn(rule, rules)
+
+    def test_rereview_prompt_does_not_skip_unresolved_existing_findings(self):
+        # A re-review where only earlier findings remain must still post this round's change request.
+        prompt = self.send('@follow-up-review @review-comment 재리뷰해줘.')
+        for blocker in ('새 지적만', '모두 중복이면 게시하지 않', '새 지적이 없으면'):
+            self.assertNotIn(blocker, prompt)
+        self.assertIn('기존 지적과 중복이라는 이유로 게시를 생략하지 않는다', prompt)
+        self.assertNotIn('@pr-approve', prompt)
 
 
 class DispatchTrackingTests(unittest.TestCase):
