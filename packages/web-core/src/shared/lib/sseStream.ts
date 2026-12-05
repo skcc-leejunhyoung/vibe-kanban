@@ -265,6 +265,7 @@ export function openSseAsWebSocket(
     const decoder = new TextDecoder();
     const parser = new SseParser();
     let finishDiscoveryAtEof = false;
+    let finished = false;
 
     try {
       for (;;) {
@@ -274,7 +275,10 @@ export function openSseAsWebSocket(
         for (const ev of parser.feed(decoder.decode(value, { stream: true }))) {
           if (ev.event === 'ready')
             finishDiscoveryAtEof = isExecutorDiscoveryStream(url);
-          if (ev.event === 'finished') finishDiscoveryAtEof = false;
+          if (ev.event === 'finished') {
+            finishDiscoveryAtEof = false;
+            finished = true;
+          }
           const payload = sseEventToWsPayload(ev.event, ev.data);
           if (payload !== null) fireMessage(payload);
         }
@@ -289,14 +293,15 @@ export function openSseAsWebSocket(
 
     if (closed) return;
     // Older discovery endpoints signal successful completion by HTTP EOF after Ready.
-    if (finishDiscoveryAtEof) fireMessage('{"finished":true}');
-    // Workspace lists and drafts need a fresh snapshot after an unexpected EOF.
+    if (finishDiscoveryAtEof) {
+      fireMessage('{"finished":true}');
+      finished = true;
+    }
+    // Finite streams send `finished` before EOF. Any other EOF (a relay or
+    // proxy ending the response) is a drop: report it unclean so the consumer
+    // reconnects for a fresh snapshot instead of sitting on stale state.
     socket.readyState = CLOSED;
-    fireClose(
-      isPersistentWorkspaceStream(url)
-        ? { wasClean: false }
-        : { code: 1000, wasClean: true }
-    );
+    fireClose(finished ? { code: 1000, wasClean: true } : { wasClean: false });
   })();
 
   return socket;

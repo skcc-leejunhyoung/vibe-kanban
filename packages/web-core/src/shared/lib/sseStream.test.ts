@@ -158,6 +158,7 @@ describe('openSseAsWebSocket', () => {
       body: bodyOf([
         'event: ready\ndata: \n\n',
         'event: json_patch\ndata: [{"op":"add","path":"/x","value":1}]\n\n',
+        'event: finished\ndata: \n\n',
       ]),
     } as Response);
 
@@ -182,6 +183,7 @@ describe('openSseAsWebSocket', () => {
     expect(messages).toEqual([
       '{"Ready":true}',
       '{"JsonPatch":[{"op":"add","path":"/x","value":1}]}',
+      '{"finished":true}',
     ]);
     expect(closeEvt).toEqual({ code: 1000, wasClean: true });
     expect(fetchMock).toHaveBeenCalledWith(
@@ -226,8 +228,12 @@ describe('openSseAsWebSocket', () => {
       path: '/api/host/example/workspaces/streams/sse?archived=true',
       chunks: ['event: ready\ndata: true\n\n'],
     },
+    {
+      path: '/api/approvals/stream/sse',
+      chunks: ['event: ready\ndata: true\n\n'],
+    },
   ])(
-    'reports EOF on a persistent stream at $path',
+    'reports EOF without finished as a drop at $path',
     async ({ path, chunks }) => {
       const socket = openSseAsWebSocket(
         path,

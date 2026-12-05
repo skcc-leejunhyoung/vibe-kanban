@@ -114,6 +114,11 @@ describe('account transport', () => {
       '/api/workspaces/streams/ws?archived=true',
       '/api/workspaces/streams/sse?archived=true',
     ],
+    ['/api/approvals/stream/ws', '/api/approvals/stream/sse'],
+    [
+      '/api/workspaces/example/git/diff/ws?stats_only=true',
+      '/api/workspaces/example/git/diff/sse?stats_only=true',
+    ],
   ])(
     'reads %s by signed SSE even on a plain HTTP page',
     async (path, ssePath) => {

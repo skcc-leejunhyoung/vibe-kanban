@@ -1,7 +1,5 @@
 import { getCurrentHostId } from '@/shared/providers/HostIdProvider';
 import {
-  isExecutorDiscoveryStream,
-  isPersistentWorkspaceStream,
   openSseAsWebSocket,
   shouldUseSseStream,
   toSseUrl,
@@ -149,26 +147,16 @@ const defaultTransport: LocalApiTransport = {
       const account = await import('@/shared/lib/accountHostTransport');
       const target = await account.resolveLocalAccountTarget(pathOrUrl);
       signal?.throwIfAborted();
-      // Legacy hosts finish discovery without a WebSocket close frame. Their
-      // finite SSE response delivers the same options and ends at HTTP EOF.
-      if (
-        target &&
-        (isPersistentWorkspaceStream(target.path) ||
-          isExecutorDiscoveryStream(target.path))
-      ) {
+      // One-way streams to another host use signed relay SSE, never relay
+      // WebSockets: Safari standalone web apps fail those handshakes with
+      // "Could not connect to the server" while relay fetches still work.
+      if (target)
         return openSseAsWebSocket(
           toSseUrl(target.path),
           (url, init) =>
             account.requestAccountHost(target.host, String(url), init),
           signal
         ) as unknown as WebSocket;
-      }
-      if (target)
-        return account.openAccountHostWebSocket(
-          target.host,
-          target.path,
-          signal
-        );
     }
     if (shouldUseSseStream()) {
       // The SSE adapter exposes the same WebSocket-shaped surface the stream
