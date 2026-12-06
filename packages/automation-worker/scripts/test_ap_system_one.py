@@ -760,7 +760,7 @@ class PeriodicTests(unittest.TestCase):
         verified = {'status': 'verified', 'fingerprint': plan['fingerprint'], 'checkedAt': stamp.isoformat(),
                     'auditVersions': versions}
         cases = [
-            # The agent compared against the previous round, not the snapshot (t929): the worker decides.
+            # The agent compared against the previous round, not the snapshot: the worker decides.
             ('agent_flag_without_worker_change', {'auditMismatches': ['prs']}, 'd', verified, None),
             ('unreviewed_group_drifted', {}, 'd', changed(hosts='e' * 64), None),
             ('ledger_newer_and_worker_saw_it', {}, 'f', changed(prs='e' * 64), None),

@@ -403,8 +403,7 @@ def corrected_board(ap, evidence):
     data = {ap['board_row_url'](row).lower(): row for row in (board.get('rows') or {}).values()}
     for row in mismatches:
         url = row['pr_url'].lower()
-        if pr_key(url) in before['rows'] and not (
-                url in data and ap['board_expected_met'](data[url], row.get('expected') or {})):
+        if not (url in data and ap['board_expected_met'](data[url], row.get('expected') or {})):
             return None
     return {**evidence, 'board_mismatches': [], 'board_snapshot_sha': current['sha'], 'boardVersions': current}
 
@@ -826,7 +825,7 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
             evidence['auditedAt'] = plan['auditedAt']
         if skip is None and plan.get('auditDue', True) is False:
             # Only scheduled audit runs rely on the agent's own snapshot comparison; it is an
-            # ad-hoc per-run script and disagreed with the worker re-read (t929).
+            # ad-hoc per-run script and disagreed with the worker re-read.
             versions = {key: group['version'] for key, group in audit.items()}
             skip = 'readback_unsupported'
             if plan.get('auditReadbackSupported') is True:
