@@ -371,6 +371,44 @@ def board_versions(board):
     return {'sha': board['sha'], 'context': hashlib.sha256('\n'.join(context).encode()).hexdigest(), 'rows': versions}
 
 
+def corrected_board(ap, evidence):
+    """The last checkpoint's board corrections, all applied and published since.
+
+    Returns that evidence rebased on the current board, or None. Every proposed row must
+    show its expected values (the free-text note is not compared, so note-only proposals
+    pass), none may still be pending, the published board must equal the local data, and
+    no row other than the proposed ones may have changed."""
+    mismatches, before = evidence.get('board_mismatches'), evidence.get('boardVersions')
+    needed = ('board_snapshot', 'board_row_url', 'board_expected_met', 'board_render')
+    if (not isinstance(mismatches, list) or not mismatches or not isinstance(before, dict)
+            or not isinstance(before.get('rows'), dict) or any(name not in ap for name in needed)):
+        return None
+    urls = {str(row.get('pr_url') or '').lower() for row in mismatches if isinstance(row, dict)}
+    board = ap['load'](ap['BOARD'], {})
+    pending = {url.lower() for url in board.get('reconcile_pending') or {}}
+    if len(urls) != len(mismatches) or '' in urls or urls & pending or board.get('publish_pending'):
+        return None
+    try:
+        published = ap['board_snapshot']()
+        current = board_versions(published)
+        local = ap['board_render'](board)
+    except (KeyError, ValueError, TypeError):
+        return None
+    if (not current or not isinstance(local, str) or published['body'].strip() != local.strip()
+            or current['context'] != before.get('context') or set(current['rows']) != set(before['rows'])):
+        return None
+    changed = {key for key, version in current['rows'].items() if before['rows'][key] != version}
+    if not changed <= {pr_key(url) for url in urls}:
+        return None
+    data = {ap['board_row_url'](row).lower(): row for row in (board.get('rows') or {}).values()}
+    for row in mismatches:
+        url = row['pr_url'].lower()
+        if pr_key(url) in before['rows'] and not (
+                url in data and ap['board_expected_met'](data[url], row.get('expected') or {})):
+            return None
+    return {**evidence, 'board_mismatches': [], 'board_snapshot_sha': current['sha'], 'boardVersions': current}
+
+
 def partial_input(ap, scope, proof, reviewed_at, report):
     changes = report.get('changes')
     if not isinstance(changes, dict):
@@ -436,6 +474,7 @@ def partial_input(ap, scope, proof, reviewed_at, report):
     return {'proof': proof_version(proof), 'scope': scope, 'fingerprint': report['fingerprint'],
             'baseFingerprint': changes['baseFingerprint'], 'checkedAt': report['checkedAt'],
             'agentReviewedAt': reviewed_at.isoformat(), 'coverage': report['coverage'], 'counts': report['counts'],
+            'auditedAt': min(ap['parse'](previous.get('auditedAt')) or reviewed_at, reviewed_at).isoformat(),
             'checks': checks, 'prFacts': {key: row for key, row in pr_facts.items() if key in targets},
             'boardPending': report['boardPending'], 'board_snapshot_sha': board['sha'], 'board_findings': findings,
             'boardVersions': current_board,
@@ -657,14 +696,18 @@ def write_checkpoint(ap, config, prefix, evidence, task):
         ap['periodic_active'] = active
 
 
-def readback_full_audit(ap, plan, scope, checked, versions, reviewed, mismatches):
+def readback_full_audit(ap, plan, scope, checked, versions, reviewed, mismatches, require_prs_change=False):
     """Bind groups the agent did not confirm only when the worker's re-read agrees:
     an unchecked group must be unchanged, and a disputed group must have changed
     after the snapshot (drift the next partial reconciliation will see), never a
     disagreement the worker itself cannot observe."""
     report = ap['api']('/api/automation/autopilot/reconcile/verify-audit',
                        {**scope, 'verifyAuditFingerprint': plan['fingerprint']}, timeout=110)
-    if not isinstance(report, dict) or not isinstance(report.get('checkedAt'), str):
+    if not isinstance(report, dict):
+        return 'readback_unavailable'
+    if report.get('status') not in ('verified', 'changed'):
+        return f"readback_{report.get('status') or 'unavailable'}"
+    if not isinstance(report.get('checkedAt'), str):
         return 'readback_unavailable'
     current = report.get('auditVersions')
     if report.get('status') == 'verified':
@@ -672,6 +715,13 @@ def readback_full_audit(ap, plan, scope, checked, versions, reviewed, mismatches
             return 'readback_mismatch'
     elif report.get('status') != 'changed' or not isinstance(current, dict) or set(current) != set(versions):
         return f"readback_{report.get('status')}"
+    if reviewed is None:
+        # Code mode (not an audit run): the worker re-read is the comparison. Groups that
+        # changed after the snapshot are drift the next partial reconciliation diffs.
+        mismatches = {key for key, version in versions.items() if current[key] != version}
+        if require_prs_change and 'prs' not in mismatches:
+            return 'ledger_heads_without_worker_change'
+        reviewed = {}
     # ponytail: group-level drift test; a worker error inside a group that also drifted
     # passes until the next scheduled audit. Per-item comparison if that matters.
     for key, version in versions.items():
@@ -719,13 +769,15 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
     if board['sha'] != result.get('board_snapshot_sha'):
         raise ValueError('전체 대조 중 게시 보드 버전이 바뀜')
     evidence = {key: value for key, value in result.items()
-                if key not in ('fingerprint', 'acknowledgedFingerprint', 'boardVersions', 'auditReadback')}
+                if key not in ('fingerprint', 'acknowledgedFingerprint', 'boardVersions', 'auditReadback',
+                               'auditedAt', 'auditBindSkipped')}
     evidence['boardVersions'] = board_versions(board)
     if board_only:
         if plan is None or plan.get('factsUnchanged') is not True:
             raise ValueError('보드 전용 대조의 작업기 증거가 없음')
         evidence.update(fingerprint=plan['fingerprint'], coverage=plan['coverage'], counts=plan['counts'],
-                        agentReviewedAt=plan['agentReviewedAt'])
+                        agentReviewedAt=plan['agentReviewedAt'],
+                        **({'auditedAt': plan['auditedAt']} if plan.get('auditedAt') else {}))
     elif plan is not None:
         checked = ap['parse'](plan['checkedAt'])
         audit = plan['auditSnapshot']
@@ -757,14 +809,40 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
         same_inputs = all(scope.get(key) == plan['scope'].get(key) for key in scope_keys)
         observed_tracked = all(f"{pr['repository']}#{pr['number']}" in observed for pr in scope['tracked'])
         coverage = result.get('coverage')
-        board_heads_match = all(observed.get(pr_key(row['pr_url']), {}).get('head') == row['head'] for row in result['board_findings'])
+        board_facts = [observed.get(pr_key(row['pr_url'])) for row in result['board_findings']]
+        board_known = all(board_facts)
+        # Board rows carry the head the agent saw, which can be newer than the snapshot.
+        head_drift = head_drift or (board_known and any(
+            pr['head'] != row['head'] for pr, row in zip(board_facts, result['board_findings'])))
         skip = ('scope_changed' if not same_inputs else 'tracked_unobserved' if not observed_tracked else
                 'ledger_heads' if not recorded_prs_match else
                 'stale_plan' if not (checked and dt.timedelta() <= ap['now']() - checked < PARTIAL_MAX_AGE) else
                 'coverage' if not (matches_coverage(scope, coverage) and
                                    set(coverage['repositories']) == set(plan['coverage']['repositories'])) else
-                'board_heads' if not board_heads_match else None)
-        if skip is None:
+                'board_heads' if not board_known else None)
+        # The audit clock is carried unless a scheduled audit binds below, so neither an early
+        # skip nor a failed audit postpones the next audit.
+        if plan.get('auditedAt'):
+            evidence['auditedAt'] = plan['auditedAt']
+        if skip is None and plan.get('auditDue', True) is False:
+            # Only scheduled audit runs rely on the agent's own snapshot comparison; it is an
+            # ad-hoc per-run script and disagreed with the worker re-read (t929).
+            versions = {key: group['version'] for key, group in audit.items()}
+            skip = 'readback_unsupported'
+            if plan.get('auditReadbackSupported') is True:
+                readback = readback_full_audit(ap, plan, scope, checked, versions, None, None,
+                                               require_prs_change=head_drift)
+                skip = readback if not isinstance(readback, dict) else None
+                if skip is None:
+                    current = ap['load'](ap['SCHED'], {})
+                    if registry(ap, config, schedule=current) != scope:
+                        skip = 'registry_changed_during_readback'
+                    elif current.get('tracked_reconcile_checkpoint', {}).get('heads', {}) != recorded_heads:
+                        skip = 'ledger_heads_changed_during_readback'
+                    else:
+                        evidence.update(fingerprint=plan['fingerprint'], acknowledgedFingerprint=plan['fingerprint'],
+                                        auditReadback={**readback, 'mode': 'code'})
+        elif skip is None:
             versions = {key: group['version'] for key, group in audit.items()}
             reviewed = result.get('auditReviewed', {})
             mismatches = result.get('auditMismatches', [])
@@ -797,6 +875,8 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
         if skip:
             # Why the baseline stays unbound; read from the official evidence.
             evidence['auditBindSkipped'] = skip
+        elif plan.get('auditDue', True) is not False:
+            evidence.pop('auditedAt', None)  # A bound scheduled audit restarts the audit clock.
     return write_checkpoint(ap, config, 'reconcile-board-' if board_only else 'reconcile-full-', evidence, task)
 
 
@@ -832,6 +912,7 @@ def checkpoint_partial(ap, config, input_path, result_path):
         raise ValueError('부분 대조 보드 버전 불일치')
     evidence = {**result, 'coverage': plan['coverage'], 'counts': plan['counts'],
                 'agentReviewedAt': plan['agentReviewedAt'], 'acknowledgedFingerprint': plan['fingerprint'],
+                **({'auditedAt': plan['auditedAt']} if plan.get('auditedAt') else {}),
                 'board_snapshot_sha': plan['board_snapshot_sha'], 'board_findings': plan['board_findings'],
                 'boardVersions': plan.get('boardVersions'),
                 'board_mismatches': plan['board_mismatches'] + result['board_mismatches'],
@@ -957,7 +1038,9 @@ def install(ap, config, entrypoint=None):
             reviewed_at = ap['parse'](evidence['agentReviewedAt']) if 'agentReviewedAt' in evidence else acknowledged
             if not reviewed_at or not reviewed_at <= acknowledged <= ap['now']():
                 return None, 'invalid_agent_review_time'
-            audit_due = ap['now']() - reviewed_at >= AGENT_AUDIT_INTERVAL
+            # Only a strict audit run moves the audit clock; code-bound full runs carry it.
+            audited_at = ap['parse'](evidence.get('auditedAt')) or reviewed_at
+            audit_due = ap['now']() - min(audited_at, reviewed_at) >= AGENT_AUDIT_INTERVAL
             if audit_due and not can_bind_checkpoint():
                 return None, 'scope_audit_due'
             if not audit_due and identity_recheck_due(ap, reviewed_at):
@@ -1032,7 +1115,8 @@ def install(ap, config, entrypoint=None):
         if isinstance(audit_snapshot, dict) and set(audit_snapshot) == {'prs', 'issues', 'hosts'}:
             full_plan = {'scope': scope, 'fingerprint': report['fingerprint'], 'checkedAt': report['checkedAt'],
                          'coverage': report['coverage'], 'auditSnapshot': audit_snapshot,
-                         'auditReadbackSupported': report.get('auditReadbackSupported') is True}
+                         'auditReadbackSupported': report.get('auditReadbackSupported') is True,
+                         'auditDue': audit_due, 'auditedAt': min(audited_at, reviewed_at).isoformat()}
             # Capture the last official terminal state before the agent can update its heads.
             full_plan['legacyTerminalStates'] = legacy_terminal_states(
                 audit_snapshot['prs']['facts'], schedule.get('tracked_reconcile_checkpoint', {}).get('heads', {}))
@@ -1052,7 +1136,7 @@ def install(ap, config, entrypoint=None):
                 return None, reason
             if not admission_current(due, proof, scope, reviewed_at)[1]:
                 return None, 'admission_changed'
-            report.update(agentReviewedAt=reviewed_at.isoformat())
+            report.update(agentReviewedAt=reviewed_at.isoformat(), auditedAt=min(audited_at, reviewed_at).isoformat())
             handle, path = tempfile.mkstemp(prefix='board-only-', suffix='.json', dir=folder)
             with os.fdopen(handle, 'w') as stream:
                 json.dump(report, stream)
@@ -1068,7 +1152,11 @@ def install(ap, config, entrypoint=None):
             return None, partial_route(due, scope, proof, reviewed_at, report) or (
                 'resume_due' if kinds == ['resume'] else 'facts_changed')
         findings = evidence.get('board_findings')
-        if not isinstance(findings, list) or evidence.get('board_mismatches', []) not in ([], 0):
+        board_evidence = evidence
+        if isinstance(findings, list) and evidence.get('board_mismatches', []) not in ([], 0):
+            # Corrections recorded at checkpoint time stay in that evidence after they are applied.
+            board_evidence = corrected_board(ap, evidence)
+        if not isinstance(findings, list) or board_evidence is None:
             return None, 'unverified_board'
         aliases = {old.lower(): new.lower() for old, new in (config.get('repositoryAliases') or {}).items()}
         canonical = lambda repo: aliases.get(repo.lower(), repo.lower())
@@ -1078,16 +1166,16 @@ def install(ap, config, entrypoint=None):
             if not match or (canonical(match[1]), int(match[2])) not in tracked:
                 return None, 'unverified_board'
         try:
-            ap['verify_board_coverage'](evidence, {})
+            ap['verify_board_coverage'](board_evidence, {})
         except (KeyError, ValueError):
             return None, partial_route(due, scope, proof, reviewed_at, report) or 'unverified_board'
         rest, current = admission_current(due, proof, scope, reviewed_at)
         if not current:
             return None, 'admission_changed'
         report.pop('changes', None)
-        report.update(board_findings=findings, board_mismatches=[], board_snapshot_sha=evidence['board_snapshot_sha'],
-                      boardVersions=evidence.get('boardVersions'),
-                      agentReviewedAt=reviewed_at.isoformat())
+        report.update(board_findings=findings, board_mismatches=[], board_snapshot_sha=board_evidence['board_snapshot_sha'],
+                      boardVersions=board_evidence.get('boardVersions'),
+                      agentReviewedAt=reviewed_at.isoformat(), auditedAt=min(audited_at, reviewed_at).isoformat())
         os.makedirs(folder, mode=0o700, exist_ok=True)
         handle, path = tempfile.mkstemp(prefix='reconcile-', suffix='.json', dir=folder)
         with os.fdopen(handle, 'w') as stream:
@@ -1197,7 +1285,13 @@ def install(ap, config, entrypoint=None):
             prompt = original_prompt()
             if can_bind_checkpoint():
                 command = [sys.executable, *entrypoint, 'checkpoint-full']
-                if full_evidence:
+                if full_evidence and full_plan and full_plan.get('auditDue') is False:
+                    command.extend(['--input', full_evidence])
+                    prompt += (f' 코드의 읽기 전용 대조 증거는 {full_evidence}이다. 이번 회차는 정기 감사가 아니다: '
+                               'auditSnapshot과 그룹별로 비교하지 말고 auditReviewed는 빈 객체, auditMismatches는 빈 배열로 둔다. '
+                               'checkpoint-full이 같은 범위의 공식 소스를 다시 읽어 스냅샷 이후 변화를 판단한다. '
+                               '전체 대조 결과 자체는 현재 확인한 상태를 사용한다.')
+                elif full_evidence:
                     command.extend(['--input', full_evidence])
                     prompt += (f' 코드의 읽기 전용 대조 증거는 {full_evidence}이다. '
                                '새로 전체 조회한 결과를 auditSnapshot의 prs·issues·hosts 자료와 대조한다. '

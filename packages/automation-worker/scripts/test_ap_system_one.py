@@ -674,6 +674,8 @@ class PeriodicTests(unittest.TestCase):
         self.assertIn('checkpoint-full --input', next(v for k, v in calls if k == 'prompt'))
         input_path, = Path(self.folder, 'system-one-evidence').glob('full-*.json')
         plan = json.loads(input_path.read_text())
+        self.assertIs(plan['auditDue'], False)
+        plan['auditDue'] = True  # Scheduled audit: the agent's own comparison decides.
         result_path = Path(self.folder, 'synthetic-result.json')
         checks = {key: group['version'] for key, group in audit.items()}
         result = {'status': 'ok', 'errors': [], 'coverage': plan['coverage'], 'board_findings': [],
@@ -728,6 +730,73 @@ class PeriodicTests(unittest.TestCase):
         self.assertNotIn('acknowledgedFingerprint', request)
         self.assertEqual(request['boardAcknowledgedAt'], audited_at.isoformat())
 
+    def test_non_audit_full_checkpoint_binds_on_worker_readback_not_agent_flags(self):
+        gate, calls, values = self.fixture(prompt=True, entrypoint=['/synthetic/adapter.py'])
+        stamp = self.ap['now']()
+        task = {'id': 'synthetic-task', 'session': 'synthetic-session', 'exec': 'synthetic-execution',
+                'status': 'started', 'at': (stamp - dt.timedelta(minutes=1)).isoformat()}
+        sha = hashlib.sha256(b'## Synthetic board').hexdigest()
+        board = {'sha': sha, 'pr_urls': [], 'body': '## Synthetic board'}
+        self.ap.update(delegation=task, periodic_active=lambda: task, board_snapshot=lambda: board)
+        versions = {key: letter * 64 for key, letter in (('prs', 'b'), ('issues', 'c'), ('hosts', 'd'))}
+        audit = {key: {'version': version, 'facts': []} for key, version in versions.items()}
+        pr_url = 'https://github.com/synthetic/widgets/pull/17'
+        audit['prs']['facts'] = [{'key': 'synthetic/widgets#17', 'aliases': [], 'head': 'd' * 40, 'githubState': 'OPEN'}]
+        ledger = {'heads': {pr_url: {'headRefOid': 'd' * 40, 'state': 'OPEN'}}}
+        values['schedule']['tracked_reconcile_checkpoint'] = ledger
+        api = self.ap['api']
+        self.ap['api'] = lambda *a, **kw: {**api(*a, **kw), 'changed': True, 'auditSnapshot': audit,
+                                          'auditReadbackSupported': True, 'checkedAt': stamp.isoformat()}
+        gate(['periodic due'])
+        path, = Path(self.folder, 'system-one-evidence').glob('full-*.json')
+        plan = json.loads(path.read_text())
+        self.assertIs(plan['auditDue'], False)
+        self.assertIn('정기 감사가 아니다', next(value for name, value in calls if name == 'prompt'))
+        result_path = Path(self.folder, 'full-result.json')
+        base = {'status': 'ok', 'errors': [], 'coverage': plan['coverage'], 'board_snapshot_sha': sha,
+                'board_findings': [], 'auditReviewed': {}, 'auditMismatches': []}
+        changed = lambda **v: {'status': 'changed', 'fingerprint': 'a' * 64, 'checkedAt': stamp.isoformat(),
+                               'auditVersions': {**versions, **v}}
+        verified = {'status': 'verified', 'fingerprint': plan['fingerprint'], 'checkedAt': stamp.isoformat(),
+                    'auditVersions': versions}
+        cases = [
+            # The agent compared against the previous round, not the snapshot (t929): the worker decides.
+            ('agent_flag_without_worker_change', {'auditMismatches': ['prs']}, 'd', verified, None),
+            ('unreviewed_group_drifted', {}, 'd', changed(hosts='e' * 64), None),
+            ('ledger_newer_and_worker_saw_it', {}, 'f', changed(prs='e' * 64), None),
+            ('ledger_newer_but_worker_unchanged', {}, 'f', verified, 'ledger_heads_without_worker_change'),
+            ('stale_snapshot', {}, 'd', {'status': 'stale'}, 'readback_stale'),
+            ('early_skip_before_readback', {'coverage': {}}, 'd', verified, 'coverage'),
+        ]
+        with patch.dict(os.environ, VK_SESSION_ID=task['session'], VK_EXECUTION_ID=task['exec']):
+            for name, changes, ledger_head, response, skipped in cases:
+                with self.subTest(name=name):
+                    ledger['heads'][pr_url]['headRefOid'] = ledger_head * 40
+                    self.ap['api'] = lambda *a, response=response, **kw: response
+                    result_path.write_text(json.dumps({**base, **changes}))
+                    self.assertEqual(adapter.checkpoint_full(self.ap, self.config, result_path, plan), 0)
+                    evidence = json.loads(Path(calls[-1][1]).read_text())
+                    self.assertEqual(evidence['auditedAt'], plan['auditedAt'])
+                    if skipped:
+                        self.assertNotIn('acknowledgedFingerprint', evidence)
+                        self.assertEqual(evidence['auditBindSkipped'], skipped)
+                    else:
+                        self.assertEqual(evidence['acknowledgedFingerprint'], plan['fingerprint'])
+                        self.assertEqual(evidence['auditReadback']['mode'], 'code')
+                        bound_path, bound_evidence = calls[-1][1], evidence
+
+        # A code-bound run does not move the audit clock: the scheduled audit still comes due.
+        audited_at = self.ap['parse'](plan['auditedAt'])
+        os.utime(bound_path, (stamp.timestamp(), stamp.timestamp()))
+        values[bound_path] = bound_evidence
+        for key in ('a', 'b'):
+            values['schedule'][key].update(evidence=bound_path, at=stamp.isoformat())
+        self.ap.update(api=api, periodic_active=lambda: None,
+                       now=lambda: audited_at + dt.timedelta(hours=2, minutes=1))
+        self.assertLess(self.ap['now']() - stamp, dt.timedelta(hours=2))
+        calls.clear()
+        self.assertEqual(gate(['periodic due'])[1]['system_one_fallback'], 'scope_audit_due')
+
     def test_full_checkpoint_uses_exact_readback_for_groups_the_agent_could_not_compare(self):
         gate, calls, values = self.fixture(prompt=True, entrypoint=['/synthetic/adapter.py'])
         stamp = self.ap['now']()
@@ -751,11 +820,13 @@ class PeriodicTests(unittest.TestCase):
         self.assertIn('auditMismatches', next(value for name, value in calls if name == 'prompt'))
         path, = Path(self.folder, 'system-one-evidence').glob('full-*.json')
         plan = json.loads(path.read_text())
+        plan['auditDue'] = True  # Scheduled audit: the agent's own comparison decides.
         self.assertEqual(plan['legacyTerminalStates'], {'synthetic/widgets#17': 'MERGED'})
         result_path = Path(self.folder, 'full-result.json')
         result = {'status': 'ok', 'errors': [], 'coverage': plan['coverage'],
                   'board_snapshot_sha': sha, 'board_findings': [], 'auditReviewed': {},
-                  'auditMismatches': [], 'auditReadback': {'checkedAt': 'untrusted'}}
+                  'auditMismatches': [], 'auditReadback': {'checkedAt': 'untrusted'},
+                  'auditedAt': '1999-01-01T00:00:00+00:00'}  # copied by the agent; never trusted
         receipt = {'status': 'verified', 'fingerprint': plan['fingerprint'],
                    'auditVersions': versions, 'checkedAt': stamp.isoformat()}
 
@@ -808,6 +879,7 @@ class PeriodicTests(unittest.TestCase):
                     evidence = json.loads(Path(checkpoint_path).read_text())
                     if bound:
                         bound_path, bound_evidence = checkpoint_path, evidence
+                        self.assertNotIn('auditedAt', evidence)  # A bound scheduled audit restarts the clock.
                         self.assertEqual(evidence['acknowledgedFingerprint'], plan['fingerprint'])
                         drift = ({'drifted': evidence_changes['auditMismatches']} if evidence_changes else
                                  {'drifted': ['prs']} if name == 'ledger_head_after_snapshot' else {})
@@ -816,6 +888,7 @@ class PeriodicTests(unittest.TestCase):
                         self.assertNotIn('acknowledgedFingerprint', evidence)
                         self.assertNotIn('auditReadback', evidence)
                         self.assertTrue(evidence.get('auditBindSkipped'))
+                        self.assertEqual(evidence['auditedAt'], plan['auditedAt'])  # A failed audit is not one.
 
         os.utime(bound_path, (stamp.timestamp(), stamp.timestamp()))
         values[bound_path] = bound_evidence
@@ -1366,6 +1439,66 @@ console.log(JSON.stringify(flags));
             json.dump({}, stream)
         result = subprocess.run([sys.executable, spec.origin, '--ap', path, '--config', config, 'gate'], capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(result.stdout), ['gate'])
+
+    def test_applied_board_corrections_no_longer_block_the_quiet_route(self):
+        url = lambda n: f'https://github.com/synthetic/widgets/pull/{n}'
+        def board(status17, status18='Waiting', note='## Needs\nnone'):
+            body = (f'## Board\n| [PR]({url(17)}) | Widget | {status17} |\n'
+                    f'| [PR]({url(18)}) | Gadget | {status18} |\n{note}')
+            return {'sha': hashlib.sha256(body.encode()).hexdigest(), 'pr_urls': [url(17), url(18)], 'body': body}
+        before = board('Waiting')
+        state = {'board': {}}
+        ap = {'BOARD': 'board', 'load': lambda key, default=None: state.get(key, default),
+              'board_row_url': lambda row: row['pr_url'],
+              'board_expected_met': lambda row, expected: all(row.get(k) == v for k, v in expected.items() if k != 'note')}
+        approve = {'status': 'Approved'}
+        cases = [  # name, published board, local row 17 status, local render, pending, expected, settled
+            ('applied_and_published', board('Approved'), 'Approved', None, {}, approve, True),
+            ('still_pending', board('Approved'), 'Approved', None, {url(17): {}}, approve, False),
+            ('not_applied_yet', board('Waiting'), 'Waiting', None, {}, approve, False),
+            ('other_row_changed_too', board('Approved', 'Merged'), 'Approved', None, {}, approve, False),
+            ('needs_section_changed', board('Approved', note='## Needs\n1. decide'), 'Approved', None, {}, approve, False),
+            ('row_changed_for_another_reason', board('Rejected'), 'Rejected', None, {}, approve, False),
+            ('set_locally_but_not_published', board('Waiting'), 'Approved', board('Approved')['body'], {}, approve, False),
+            # The note is free text, so a note-only proposal needs no row change.
+            ('note_only_proposal', board('Waiting'), 'Waiting', None, {}, {'note': 'Reworded'}, True),
+        ]
+        for name, published, local, render, pending, expected, settled in cases:
+            with self.subTest(name=name):
+                evidence = {'board_mismatches': [{'pr_url': url(17), 'head': 'a' * 40, 'expected': expected}],
+                            'boardVersions': adapter.board_versions(before), 'board_snapshot_sha': before['sha']}
+                state['board'] = {'reconcile_pending': pending, 'rows': {'17': {'pr_url': url(17), 'status': local}}}
+                ap['board_snapshot'] = lambda published=published: published
+                ap['board_render'] = lambda b, body=render or published['body']: body
+                rebased = adapter.corrected_board(ap, evidence)
+                self.assertEqual(rebased is not None, settled)
+                if settled:
+                    self.assertEqual(rebased['board_mismatches'], [])
+                    self.assertEqual(rebased['board_snapshot_sha'], published['sha'])
+        state['board']['publish_pending'] = {'at': 'synthetic'}
+        self.assertIsNone(adapter.corrected_board(ap, evidence))
+
+    def test_quiet_route_after_board_corrections_were_applied(self):
+        gate, calls, values = self.fixture()
+        url = 'https://github.com/synthetic/widgets/pull/17'
+        board = lambda status: (lambda body: {'sha': hashlib.sha256(body.encode()).hexdigest(), 'pr_urls': [url],
+                                              'body': body})(f'## Board\n| [PR]({url}) | Widget | {status} |')
+        before, after = board('Waiting'), board('Approved')
+        evidence = values[os.path.join(self.folder, 'official-evidence.json')]
+        evidence.update(board_mismatches=[{'pr_url': url, 'head': 'a' * 40, 'expected': {'status': 'Approved'}}],
+                        boardVersions=adapter.board_versions(before), board_snapshot_sha=before['sha'])
+        self.ap.update(board_snapshot=lambda: after, board_render=lambda board: after['body'],
+                       board_row_url=lambda row: row['pr_url'],
+                       board_expected_met=lambda row, expected: row.get('status') == expected.get('status'))
+        values['board']['rows'] = {'17': {'pr_url': url, 'status': 'Approved'}}
+        values['board']['reconcile_pending'] = {url: {}}
+        self.assertEqual(gate(['periodic due'])[1]['system_one_fallback'], 'unverified_board')
+        values['board']['reconcile_pending'] = {}
+        calls.clear()
+        _, result = gate(['periodic due'])
+        self.assertEqual(result['status'], 'handled')
+        written = json.loads(Path(result['evidence']).read_text())
+        self.assertEqual((written['board_mismatches'], written['board_snapshot_sha']), ([], after['sha']))
 
     def test_quiet_result_uses_official_checkpoint_without_delegation(self):
         gate, calls, _ = self.fixture()
