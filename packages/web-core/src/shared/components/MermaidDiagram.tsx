@@ -14,7 +14,7 @@ interface MermaidDiagramProps {
 let mermaidQueue: Promise<void> = Promise.resolve();
 let initializedTheme: string | null = null;
 
-// Tap or click opens the diagram edge-to-edge with pinch/wheel zoom. The inline
+// Tap or click opens the diagram edge-to-edge with pinch zoom. The inline
 // iframe ignores pointers so the tap reaches this wrapper.
 export function MermaidDiagram({
   isolated = false,
@@ -69,7 +69,7 @@ const MermaidPreviewDialog = defineModal<PreviewProps, void>(
   })
 );
 
-/** Edge-to-edge diagram with pinch/scroll zoom; fills a positioned parent. */
+/** Edge-to-edge diagram: pinch zooms, scrolling pans; fills a positioned parent. */
 export function MermaidZoomView({ isolated, ...props }: PreviewProps) {
   const Diagram = isolated ? IsolatedMermaidDiagram : InlineMermaidDiagram;
   return (

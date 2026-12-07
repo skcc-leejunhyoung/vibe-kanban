@@ -218,11 +218,12 @@ export function attachZoomGestures(
   };
 }
 
-// Pinch, drag, wheel and double-tap zoom for a single child. Pointer events
+// Pinch (or ctrl+wheel) and double-tap zoom, drag and two-finger scroll pan,
+// for a single child. Pointer events
 // plus touch-action:none work under the app-level pinch block (installAppZoom)
 // and never zoom the page itself. Only a transform changes, so the browser
 // re-rasters the child (image or iframe) at the final scale. `fill` sizes the
-// child to the viewport at 1x (frames have no intrinsic size).
+// child to the viewport at 1x, for an image that fits itself with object-fit.
 // ponytail: no rubber-banding; trackpad scrolling brings its own momentum.
 export function ZoomPane({
   children,

@@ -476,7 +476,7 @@ function ArtifactViewer({
   // Any image type, including ones the chat tiles skip (avif, heic).
   const isPicture = artifact.mime.startsWith('image/');
   // An SVG with relative files uses the preview build's copy, which inlines
-  // them; otherwise the original, which keeps foreignObject labels and fonts.
+  // them; otherwise the original, which also keeps data: fonts and images.
   const svgImage = query.data?.preview?.image;
   const svgBlob = useMemo(
     () =>
@@ -490,10 +490,19 @@ function ArtifactViewer({
         ? query.data?.blob
         : undefined
   );
+  // An image shows nothing the static-preview note is about, and the original
+  // SVG renders the data: URLs the preview build reports as unavailable.
   const warnings = [
     ...(query.data?.warnings ?? []),
-    ...(query.data?.preview?.warnings ?? []),
-    ...(query.data?.preview && mode === 'preview'
+    ...(query.data?.preview?.warnings ?? []).filter(
+      (warning) =>
+        !(
+          isSvg &&
+          !svgBlob &&
+          warning.startsWith('Dependency unavailable: data:')
+        )
+    ),
+    ...(query.data?.preview && mode === 'preview' && !isPicture
       ? [t('artifacts.staticPreview')]
       : []),
   ];

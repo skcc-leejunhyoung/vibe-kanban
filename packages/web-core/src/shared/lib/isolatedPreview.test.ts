@@ -3,13 +3,22 @@ import { describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_CSP, isolatePreviewDocument } from './isolatedPreview';
 
 function preview(interactive = true, svg = false) {
-  const nodes: { tag: string; textContent: string }[] = [];
+  const nodes: {
+    tag: string;
+    textContent: string;
+    attributes: Record<string, string>;
+  }[] = [];
   const doc = {
-    createElement: (tag: string) => ({
-      tag,
-      textContent: '',
-      setAttribute() {},
-    }),
+    createElement: (tag: string) => {
+      const attributes: Record<string, string> = {};
+      return {
+        tag,
+        textContent: '',
+        attributes,
+        setAttribute: (name: string, value: string) =>
+          (attributes[name] = value),
+      };
+    },
     head: {
       prepend: (node: (typeof nodes)[number]) => nodes.unshift(node),
       append: (node: (typeof nodes)[number]) => nodes.push(node),
@@ -37,12 +46,19 @@ function preview(interactive = true, svg = false) {
     )?.textContent,
     pinch: nodes.find((node) => node.textContent.includes('gesturestart'))
       ?.textContent,
+    // SVG frames run only scripts carrying the policy nonce.
+    pinchNonce: nodes.find((node) => node.textContent.includes('gesturestart'))
+      ?.attributes.nonce,
+    nonce: html.match(/'nonce-([^']+)'/)?.[1],
   };
 }
 
 describe('artifact pinch zoom', () => {
   it('zooms the document about the pointer, once per Safari pinch, only outside forms', () => {
     expect(preview(true).pinch).toBeUndefined();
+    const svg = preview(false, true);
+    expect(svg.pinchNonce).toBeDefined();
+    expect(svg.pinchNonce).toBe(svg.nonce);
     const listeners: Record<string, (event: object) => void> = {};
     const style: Record<string, string> = {};
     const zoom = () => Number(style.zoom ?? 1);
@@ -170,6 +186,28 @@ describe('artifact pinch zoom', () => {
     fire('gesturechange', { scale: 0.5, ...at });
     fire('gestureend', { scale: 0.5, ...at });
     expect(zoom()).toBeCloseTo(Math.max(1, safari * 0.5));
+    // A map's own ctrl+wheel outside a pinch (a mouse) does not claim the next
+    // pinch; an iOS map that takes the two-finger touch does claim it.
+    // Start from a known 1x: a pinch far out clamps there.
+    fire('gesturestart', { scale: 1, ...at });
+    fire('gesturechange', { scale: 0.01, ...at });
+    fire('gestureend', { scale: 0.01, ...at });
+    expect(zoom()).toBe(1);
+    fire('wheel', {
+      ctrlKey: true,
+      deltaY: -10,
+      defaultPrevented: true,
+      ...at,
+    });
+    fire('gesturestart', { scale: 1, ...at });
+    fire('gesturechange', { scale: 2, ...at });
+    fire('gestureend', { scale: 2, ...at });
+    expect(zoom()).toBeCloseTo(2);
+    fire('gesturestart', { scale: 1, ...at });
+    fire('touchmove', { touches: [{}, {}], defaultPrevented: true });
+    fire('gesturechange', { scale: 2, ...at });
+    fire('gestureend', { scale: 2, ...at });
+    expect(zoom()).toBeCloseTo(2);
     // Clamped, and a gesture without a position zooms about the center.
     fire('gesturestart', { scale: 1 });
     fire('gesturechange', { scale: 100 });

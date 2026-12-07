@@ -100,8 +100,9 @@ function installArtifactPinchZoom() {
   const shell = parent;
   let zoom = 1;
   let gesture = 0;
-  // Set when content cancels a pinch's ctrl+wheel, so Safari's GestureEvents
-  // for the same pinch leave the document alone too.
+  // Set when content cancels a pinch's ctrl+wheel (Safari trackpad) or
+  // two-finger touchmove (iOS), so its GestureEvents leave the document alone
+  // too; each gesture starts unclaimed.
   let contentOwns = false;
   const pinch = (deltaY: number, x: number, y: number) => {
     const next = Math.min(
@@ -163,11 +164,11 @@ function installArtifactPinchZoom() {
       clientX: number;
       clientY: number;
     };
-    if (event.type === 'gesturestart') gesture = 1;
-    else if (event.type === 'gestureend') {
-      gesture = 0;
+    if (event.type === 'gesturestart') {
+      gesture = 1;
       contentOwns = false;
-    } else if (gesture && scale > 0) {
+    } else if (event.type === 'gestureend') gesture = 0;
+    else if (gesture && scale > 0) {
       if (!contentOwns)
         zoomTo(
           Math.min(5, Math.max(1, (zoom * scale) / gesture)),
@@ -177,6 +178,14 @@ function installArtifactPinchZoom() {
       gesture = scale;
     }
   };
+  addEventListener(
+    'touchmove',
+    (event) => {
+      if (event.touches.length > 1 && event.defaultPrevented)
+        contentOwns = true;
+    },
+    { passive: true }
+  );
   addEventListener('gesturestart', onGesture);
   addEventListener('gesturechange', onGesture);
   addEventListener('gestureend', onGesture);
