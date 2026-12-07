@@ -764,6 +764,11 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
         result = json.load(stream)
     if ap['evidence_problems'](result):
         raise ValueError('전체 대조 증거가 완전하지 않음')
+    coverage = result.get('coverage')
+    if isinstance(coverage, dict) and set(coverage) == {'projects', 'hosts', 'repositories'} and not checkpoint_counts_match(result, coverage):
+        # Otherwise the next run cannot reuse this checkpoint (scope_mismatch) and delegates again.
+        raise ValueError('counts가 coverage와 맞지 않음: counts.workspaces는 coverage.hosts의 호스트별 공간 수 객체로 기록하고 '
+                         'counts.projects를 넣는다면 coverage.projects 수와 같게 한다')
     board = ap['board_snapshot']()
     if board['sha'] != result.get('board_snapshot_sha'):
         raise ValueError('전체 대조 중 게시 보드 버전이 바뀜')
@@ -1307,6 +1312,7 @@ def install(ap, config, entrypoint=None):
                            '최종 결과의 evidence에는 이 명령이 반환한 확정 증거 경로를 넣는다.')
             return (prompt +
                     ' System One 검증용으로 공식 증거에 coverage를 기록한다. 이번 대조 범위는 ' + expected + '이다. ' +
+                    '증거의 counts.workspaces는 합계가 아니라 coverage.hosts의 각 호스트를 키로 한 공간 수 객체로 기록한다. ' +
                     'projects의 각 프로젝트 review 태그 이슈, repositories의 review 요청 발견, hosts의 각 호스트 공간·실행·queue를 ' +
                     '모두 공식 조회로 확인한 경우에만 이 값을 그대로 coverage로 기록한다. 하나라도 못 했으면 coverage를 넣지 않는다. ' +
                     '증거 디렉터리의 board-reconciliation.json에 대기 항목이 있으면 각 key와 fingerprint를 확인하고, '

@@ -768,7 +768,12 @@ class PeriodicTests(unittest.TestCase):
             ('stale_snapshot', {}, 'd', {'status': 'stale'}, 'readback_stale'),
             ('early_skip_before_readback', {'coverage': {}}, 'd', verified, 'coverage'),
         ]
+        self.assertIn('호스트를 키로 한 공간 수 객체', next(value for name, value in calls if name == 'prompt'))
         with patch.dict(os.environ, VK_SESSION_ID=task['session'], VK_EXECUTION_ID=task['exec']):
+            # A total instead of per-host counts would make the next run's scope check fail.
+            result_path.write_text(json.dumps({**base, 'counts': {'workspaces': 2952}}))
+            with self.assertRaisesRegex(ValueError, 'counts.workspaces'):
+                adapter.checkpoint_full(self.ap, self.config, result_path, plan)
             for name, changes, ledger_head, response, skipped in cases:
                 with self.subTest(name=name):
                     ledger['heads'][pr_url]['headRefOid'] = ledger_head * 40
