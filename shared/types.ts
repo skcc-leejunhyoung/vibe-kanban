@@ -1585,9 +1585,9 @@ working_dir: string | null, };
 
 export type ScriptRequestLanguage = "Bash";
 
-export enum BaseCodingAgent { CLAUDE_CODE = "CLAUDE_CODE", AMP = "AMP", GEMINI = "GEMINI", CODEX = "CODEX", OPENCODE = "OPENCODE", OPENCODE_V2 = "OPENCODE_V2", PI = "PI", ZCODE = "ZCODE", CURSOR_AGENT = "CURSOR_AGENT", QWEN_CODE = "QWEN_CODE", COPILOT = "COPILOT", DROID = "DROID" }
+export enum BaseCodingAgent { CLAUDE_CODE = "CLAUDE_CODE", AMP = "AMP", GEMINI = "GEMINI", CODEX = "CODEX", OPENCODE = "OPENCODE", OPENCODE_V2 = "OPENCODE_V2", PI = "PI", ZCODE = "ZCODE", CURSOR_AGENT = "CURSOR_AGENT", QWEN_CODE = "QWEN_CODE", COPILOT = "COPILOT", DROID = "DROID", ANTIGRAVITY = "ANTIGRAVITY" }
 
-export type CodingAgent = { "CLAUDE_CODE": ClaudeCode } | { "AMP": Amp } | { "GEMINI": Gemini } | { "CODEX": Codex } | { "OPENCODE": Opencode } | { "OPENCODE_V2": OpencodeV2 } | { "PI": Pi } | { "ZCODE": ZCode } | { "CURSOR_AGENT": CursorAgent } | { "QWEN_CODE": QwenCode } | { "COPILOT": Copilot } | { "DROID": Droid };
+export type CodingAgent = { "CLAUDE_CODE": ClaudeCode } | { "AMP": Amp } | { "GEMINI": Gemini } | { "CODEX": Codex } | { "OPENCODE": Opencode } | { "OPENCODE_V2": OpencodeV2 } | { "PI": Pi } | { "ZCODE": ZCode } | { "CURSOR_AGENT": CursorAgent } | { "QWEN_CODE": QwenCode } | { "COPILOT": Copilot } | { "DROID": Droid } | { "ANTIGRAVITY": Antigravity };
 
 export type SlashCommandDescription = {
 /**
@@ -1627,7 +1627,7 @@ models?: Array<string>,
  */
 reasoning_by_model?: { [key in string]?: string }, };
 
-export type ExecutorProfile = { recently_used_models?: ExecutorRecentModels | null, } & ({ [key in string]?: { "CLAUDE_CODE": ClaudeCode } | { "AMP": Amp } | { "GEMINI": Gemini } | { "CODEX": Codex } | { "OPENCODE": Opencode } | { "OPENCODE_V2": OpencodeV2 } | { "PI": Pi } | { "ZCODE": ZCode } | { "CURSOR_AGENT": CursorAgent } | { "QWEN_CODE": QwenCode } | { "COPILOT": Copilot } | { "DROID": Droid } });
+export type ExecutorProfile = { recently_used_models?: ExecutorRecentModels | null, } & ({ [key in string]?: { "CLAUDE_CODE": ClaudeCode } | { "AMP": Amp } | { "GEMINI": Gemini } | { "CODEX": Codex } | { "OPENCODE": Opencode } | { "OPENCODE_V2": OpencodeV2 } | { "PI": Pi } | { "ZCODE": ZCode } | { "CURSOR_AGENT": CursorAgent } | { "QWEN_CODE": QwenCode } | { "COPILOT": Copilot } | { "DROID": Droid } | { "ANTIGRAVITY": Antigravity } });
 
 export type ExecutorConfigs = { executors: { [key in BaseCodingAgent]?: ExecutorProfile }, };
 
@@ -1727,6 +1727,28 @@ auto_approve: boolean,
  * Decline the agent's questions (unattended runs).
  */
 dont_ask: boolean, base_command_override?: string | null, additional_params?: Array<string> | null, env?: { [key in string]?: string } | null, };
+
+export type Antigravity = { append_prompt: AppendPrompt, model?: string | null,
+/**
+ * Thought level, as the session's thought-level option names it.
+ */
+reasoning?: string | null,
+/**
+ * A custom agent from `agy agents`, passed as `--agent`.
+ */
+agent?: string | null,
+/**
+ * Approve tool permission requests without asking.
+ */
+auto_approve: boolean,
+/**
+ * Also cancel the agent's questions to the user (unattended runs).
+ */
+dont_ask: boolean,
+/**
+ * Run in Antigravity's plan mode.
+ */
+plan: boolean, base_command_override?: string | null, additional_params?: Array<string> | null, env?: { [key in string]?: string } | null, };
 
 export type QwenCode = { append_prompt: AppendPrompt, model?: string | null, agent?: string | null, yolo?: boolean | null, base_command_override?: string | null, additional_params?: Array<string> | null, env?: { [key in string]?: string } | null, };
 

@@ -1,0 +1,81 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "properties": {
+    "append_prompt": {
+      "title": "Append Prompt",
+      "description": "Extra text appended to the prompt",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "textarea",
+      "default": null
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reasoning": {
+      "description": "Thought level, as the session's thought-level option names it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "agent": {
+      "description": "A custom agent from `agy agents`, passed as `--agent`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "auto_approve": {
+      "description": "Approve tool permission requests without asking.",
+      "type": "boolean",
+      "default": false
+    },
+    "dont_ask": {
+      "description": "Also cancel the agent's questions to the user (unattended runs).",
+      "type": "boolean",
+      "default": false
+    },
+    "plan": {
+      "description": "Run in Antigravity's plan mode.",
+      "type": "boolean",
+      "default": false
+    },
+    "base_command_override": {
+      "title": "Base Command Override",
+      "description": "Override the base command with a custom command",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "additional_params": {
+      "title": "Additional Parameters",
+      "description": "Additional parameters to append to the base command",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "env": {
+      "title": "Environment Variables",
+      "description": "Environment variables to set when running the executor",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "type": "object"
+}

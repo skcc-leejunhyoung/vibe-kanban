@@ -22,9 +22,9 @@ use crate::{
     command::CommandBuildError,
     env::ExecutionEnv,
     executors::{
-        amp::Amp, claude::ClaudeCode, codex::Codex, copilot::Copilot, cursor::CursorAgent,
-        droid::Droid, gemini::Gemini, opencode::Opencode, opencode_v2::OpencodeV2, pi::Pi,
-        qwen::QwenCode, zcode::ZCode,
+        amp::Amp, antigravity::Antigravity, claude::ClaudeCode, codex::Codex, copilot::Copilot,
+        cursor::CursorAgent, droid::Droid, gemini::Gemini, opencode::Opencode,
+        opencode_v2::OpencodeV2, pi::Pi, qwen::QwenCode, zcode::ZCode,
     },
     logs::utils::patch,
     mcp_config::McpConfig,
@@ -33,6 +33,7 @@ use crate::{
 
 pub mod acp;
 pub mod amp;
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod copilot;
@@ -145,6 +146,7 @@ pub enum CodingAgent {
     QwenCode,
     Copilot,
     Droid,
+    Antigravity,
     #[cfg(feature = "qa-mode")]
     QaMock(QaMockExecutor),
 }
@@ -229,6 +231,11 @@ impl CodingAgent {
             Self::Gemini(_) | Self::QwenCode(_) => {
                 vec![BaseAgentCapability::SessionFork]
             }
+            // Each turn continues in a fork of the turn it follows.
+            Self::Antigravity(_) => vec![
+                BaseAgentCapability::SessionFork,
+                BaseAgentCapability::ContextUsage,
+            ],
             // Executors whose official events carry both the context in use and
             // the selected model's window. The others stay off the gauge rather
             // than show cumulative, per-turn or guessed numbers.
@@ -849,6 +856,19 @@ for line in sys.stdin:
         .await;
         assert!(message.is_some());
         assert_eq!(log["config_option"], json!(["model", "p1"]));
+        // Antigravity: auto-approval does not carry over, and the model goes
+        // to the session's model selector.
+        let (message, log) = acp_generation(
+            BaseCodingAgent::Antigravity,
+            json!({"model": "g1", "auto_approve": true}),
+        )
+        .await;
+        assert!(message.is_some());
+        assert_eq!(log["config_option"], json!(["model", "g1"]));
+        assert_eq!(
+            log["permission"],
+            json!({"outcome": "selected", "optionId": "no"})
+        );
     }
 
     #[test]

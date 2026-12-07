@@ -50,6 +50,11 @@
         "ZCODE": {}
       }
     },
+    "ANTIGRAVITY": {
+      "DEFAULT": {
+        "ANTIGRAVITY": {}
+      }
+    },
     "QWEN_CODE": {
       "DEFAULT": {
         "QWEN_CODE": {

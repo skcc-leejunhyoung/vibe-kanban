@@ -194,7 +194,11 @@ afterEach(async () => {
 
 const click = (label: string) => act(() => menuItems.get(label)!());
 
-describe.each([BaseCodingAgent.OPENCODE_V2, BaseCodingAgent.ZCODE])(
+describe.each([
+  BaseCodingAgent.OPENCODE_V2,
+  BaseCodingAgent.ZCODE,
+  BaseCodingAgent.ANTIGRAVITY,
+])(
   '%s default model reasoning',
   (agent) => {
     it('sends the actual default provider and model with the chosen effort', async () => {

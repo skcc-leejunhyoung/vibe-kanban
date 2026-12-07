@@ -264,6 +264,23 @@ fn adapt_gemini(servers: ServerMap, meta: Option<Value>) -> Value {
     attach_meta(servers, meta)
 }
 
+/// Antigravity names a remote server's address `serverUrl`.
+fn adapt_antigravity(servers: ServerMap, meta: Option<Value>) -> Value {
+    let servers = transform_http_servers(servers, |mut s| {
+        let url = s
+            .remove("url")
+            .unwrap_or_else(|| Value::String(String::new()));
+        let headers = s
+            .remove("headers")
+            .unwrap_or_else(|| Value::Object(Default::default()));
+        Map::from_iter([
+            ("serverUrl".to_string(), url),
+            ("headers".to_string(), headers),
+        ])
+    });
+    attach_meta(servers, meta)
+}
+
 fn adapt_cursor(servers: ServerMap, meta: Option<Value>) -> Value {
     let servers = transform_http_servers(servers, |mut s| {
         let url = s
@@ -374,6 +391,7 @@ enum Adapter {
     Codex,
     Opencode,
     Copilot,
+    Antigravity,
 }
 
 fn apply_adapter(adapter: Adapter, canonical: Value) -> Value {
@@ -389,6 +407,7 @@ fn apply_adapter(adapter: Adapter, canonical: Value) -> Value {
         Adapter::Codex => adapt_codex(servers_only, meta),
         Adapter::Opencode => adapt_opencode(servers_only, meta),
         Adapter::Copilot => adapt_copilot(servers_only, meta),
+        Adapter::Antigravity => adapt_antigravity(servers_only, meta),
     }
 }
 
@@ -408,11 +427,36 @@ impl CodingAgent {
             CodingAgent::Codex(_) => Codex,
             CodingAgent::Opencode(_) => Opencode,
             CodingAgent::Copilot(..) => Copilot,
+            CodingAgent::Antigravity(_) => Antigravity,
             #[cfg(feature = "qa-mode")]
             CodingAgent::QaMock(_) => Passthrough, // QA mock doesn't need MCP
         };
 
         let canonical = PRECONFIGURED_MCP_SERVERS.clone();
         apply_adapter(adapter, canonical)
+    }
+}
+
+#[cfg(test)]
+mod antigravity_tests {
+    use super::*;
+
+    /// Antigravity reads remote servers from `serverUrl` (as `agy mcp add -t
+    /// http` writes them) and local ones unchanged.
+    #[test]
+    fn remote_servers_use_server_url() {
+        let agent: CodingAgent =
+            serde_json::from_value(serde_json::json!({"ANTIGRAVITY": {}})).unwrap();
+        let servers = agent.preconfigured_mcp();
+        assert_eq!(
+            servers["context7"],
+            serde_json::json!({
+                "serverUrl": "https://mcp.context7.com/mcp",
+                "headers": {"CONTEXT7_API_KEY": "YOUR_API_KEY"}
+            })
+        );
+        assert_eq!(servers["playwright"]["command"], "npx");
+        let config = agent.get_mcp_config();
+        assert_eq!(config.servers_path, ["mcpServers"]);
     }
 }

@@ -27,6 +27,8 @@ export function getAgentName(
       return 'Pi';
     case BaseCodingAgent.ZCODE:
       return 'ZCode';
+    case BaseCodingAgent.ANTIGRAVITY:
+      return 'Antigravity';
     case BaseCodingAgent.CURSOR_AGENT:
       return 'Cursor';
     case BaseCodingAgent.QWEN_CODE:
@@ -79,6 +81,9 @@ export function AgentIcon({ agent, className = 'h-4 w-4' }: AgentIconProps) {
       break;
     case BaseCodingAgent.DROID:
       iconPath = `/agents/droid${suffix}.svg`;
+      break;
+    case BaseCodingAgent.ANTIGRAVITY:
+      iconPath = `/ide/antigravity${suffix}.svg`;
       break;
     default:
       return null;

@@ -264,7 +264,7 @@ async fn new_profiles_report_a_missing_installation() {
 
     let root = tempfile::tempdir().unwrap();
     let missing = root.path().join("missing-agent");
-    for name in ["OPENCODE_V2", "PI", "ZCODE"] {
+    for name in ["OPENCODE_V2", "PI", "ZCODE", "ANTIGRAVITY"] {
         let id = ExecutorProfileId::new(name.parse().unwrap());
         let default = defaults
             .get_coding_agent(&id)

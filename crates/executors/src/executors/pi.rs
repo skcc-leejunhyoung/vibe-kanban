@@ -422,7 +422,9 @@ impl StandardCodingAgentExecutor for Pi {
 }
 
 /// Commands Pi runs from a prompt, as the chat's `/` menu lists them.
-fn slash_commands(commands: Vec<proto::AvailableCommand>) -> Vec<SlashCommandDescription> {
+pub(super) fn slash_commands(
+    commands: Vec<proto::AvailableCommand>,
+) -> Vec<SlashCommandDescription> {
     utils::reorder_slash_commands(commands.into_iter().map(|command| {
         let hint = match command.input {
             Some(proto::AvailableCommandInput::Unstructured(input)) => Some(input.hint),

@@ -4548,7 +4548,8 @@ impl ContainerService for LocalContainerService {
                     | BaseCodingAgent::Opencode
                     | BaseCodingAgent::OpencodeV2
                     | BaseCodingAgent::Pi
-                    | BaseCodingAgent::ZCode,
+                    | BaseCodingAgent::ZCode
+                    | BaseCodingAgent::Antigravity,
                 ) => ExecutorApprovalBridge::new(
                     self.approvals.clone(),
                     self.db.clone(),
@@ -7344,6 +7345,7 @@ done
             BaseCodingAgent::OpencodeV2,
             BaseCodingAgent::Pi,
             BaseCodingAgent::ZCode,
+            BaseCodingAgent::Antigravity,
             BaseCodingAgent::Gemini,
             BaseCodingAgent::QwenCode,
             BaseCodingAgent::Copilot,

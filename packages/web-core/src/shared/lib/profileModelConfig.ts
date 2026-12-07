@@ -30,6 +30,7 @@ const REASONING_FIELD: Partial<Record<BaseCodingAgent, string>> = {
   [BaseCodingAgent.OPENCODE]: 'variant',
   [BaseCodingAgent.OPENCODE_V2]: 'variant',
   [BaseCodingAgent.ZCODE]: 'reasoning',
+  [BaseCodingAgent.ANTIGRAVITY]: 'reasoning',
 };
 
 /** Per-executor profile field that stores the agent-mode override. */
@@ -38,6 +39,7 @@ const AGENT_FIELD: Partial<Record<BaseCodingAgent, string>> = {
   [BaseCodingAgent.OPENCODE]: 'agent',
   [BaseCodingAgent.OPENCODE_V2]: 'agent',
   [BaseCodingAgent.QWEN_CODE]: 'agent',
+  [BaseCodingAgent.ANTIGRAVITY]: 'agent',
 };
 
 type ProfileData = Record<string, unknown>;

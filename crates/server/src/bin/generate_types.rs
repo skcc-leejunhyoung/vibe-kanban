@@ -352,6 +352,7 @@ fn generate_types_content() -> String {
         executors::executors::opencode_v2::OpencodeV2::decl(),
         executors::executors::pi::Pi::decl(),
         executors::executors::zcode::ZCode::decl(),
+        executors::executors::antigravity::Antigravity::decl(),
         executors::executors::qwen::QwenCode::decl(),
         executors::executors::droid::Droid::decl(),
         executors::executors::droid::Autonomy::decl(),
@@ -496,6 +497,10 @@ fn generate_schemas() -> Result<HashMap<&'static str, String>, serde_json::Error
         (
             "zcode",
             generate_json_schema::<executors::executors::zcode::ZCode>()?,
+        ),
+        (
+            "antigravity",
+            generate_json_schema::<executors::executors::antigravity::Antigravity>()?,
         ),
         (
             "qwen_code",

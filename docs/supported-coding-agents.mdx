@@ -92,10 +92,18 @@ Configure a model and credentials on the execution host using ZCode's personal p
 
 Select **ZCode** in the workspace or session, or use `--executor ZCODE` in `vk`. ZCode's stdio app server provides streaming, native session resume, interruption, tool approval, the context usage gauge, the commit reminder and the commands listed by the session in the chat's `/` menu. Vibe Kanban runs ZCode in build mode and approves requests itself under **Auto** and **Don't Ask**, so ZCode's deny rules still apply. **Auto** shows the agent's questions in the chat; **Don't Ask** declines them. The **Plan** permission policy is refused. Message-level rewind is unavailable.
 
+## Antigravity
+
+Install the Antigravity CLI (`agy`) on the execution host with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, or with `brew install --cask antigravity-cli` on macOS. Run `agy` once and sign in with **Log in with Google**; Vibe Kanban uses the saved sign-in. Select **Antigravity** in the workspace or session, or use `--executor ANTIGRAVITY` in `vk`. [Antigravity CLI ACP server](https://antigravity.google/docs/cli/acp/)
+
+Vibe Kanban runs `agy acp` and lists the models, the thought levels each model offers, and the commands that Antigravity announces. Antigravity supports streaming, native session resume, interruption, the context usage gauge, the commit reminder, prompt edit and retry, and its commands in the chat's `/` menu, including `/compact`. Each follow-up continues in a fork of the conversation it resumes, so retrying from an earlier message continues from that point. These forks also appear in Antigravity's own conversation list, together with one untitled conversation that Vibe Kanban reuses to list models and commands. To use a custom agent from `agy agents`, choose it in the agent selector.
+
+With **Supervised**, Antigravity runs in its default mode and Vibe Kanban asks before file edits and commands. **Auto** and **Don't Ask** approve those requests; deny rules in your Antigravity settings still apply. **Plan** runs Antigravity's plan mode. Each policy sets its mode explicitly, so `agentMode` in your Antigravity settings does not change it. Over ACP, Antigravity shows its questions as chat text and ends the turn; answer in your next message. Vibe Kanban manages MCP servers in `~/.gemini/config/mcp_config.json`.
+
 ## Chat features by agent
 
-Claude Code, Codex, OpenCode (v1), Gemini CLI and Qwen Code already offer
-prompt edit and retry through their existing session continuation paths.
+Claude Code, Codex, OpenCode (v1), Gemini CLI, Qwen Code and Antigravity
+offer prompt edit and retry through their existing session continuation paths.
 Vibe Kanban does not enable those actions for an executor solely because its
 interactive terminal supports undo or file checkpoints.
 
@@ -111,6 +119,7 @@ The `/` menu lists only commands that the agent can run from chat. Commands that
 | OpenCode v2 | Supported | Supported, including your project and user commands and `/compact` | Supervised, Auto, Don't Ask. **Plan** is refused; choose OpenCode's plan agent | Supported |
 | Pi | Supported | Commands that Pi announces, including `/skill:name` | Supervised, Auto, Don't Ask. **Plan** is refused | Supported |
 | ZCode | Supported | Commands that the session lists | Supervised, Auto, Don't Ask. **Plan** is refused | Supported |
+| Antigravity | Supported | Commands that Antigravity lists, including `/compact` | Supervised, Auto, Don't Ask, Plan. Questions arrive as chat text, so Auto and Don't Ask behave the same | Supported |
 | Gemini CLI | Not supported: version 0.29.3 reports no usage | Not supported: no command list over ACP in 0.29.3 | Auto, Supervised. Over ACP it cannot receive answers to questions, so Auto and Don't Ask behave the same. **Plan** is refused | Supported |
 | Qwen Code | Not supported: version 0.9.1 reports no `usage_update` | Not supported: command output arrives only through a private notification | Auto, Supervised. It has no question tool, so Auto and Don't Ask behave the same. **Plan** is refused | Supported |
 | GitHub Copilot CLI | Not supported: version 0.0.403 discards usage events | Not supported: no commands over ACP in 0.0.403 | Auto, Supervised. It has no question tool over ACP, so Auto and Don't Ask behave the same. **Plan** is refused | Supported |
@@ -123,5 +132,5 @@ A refused policy fails the turn with a message that names it. Vibe Kanban never 
 The commit reminder asks the agent to commit what it left uncommitted after a normal exit. Amp, Cursor Agent and Factory Droid end their process with each turn, so Vibe Kanban sends the reminder to them as an automatic follow-up message in the same session, once. A turn that fails, is stopped or runs a slash command gets no reminder, and neither does a quick chat or a one-off session.
 
 <Note>
-If changes are still uncommitted, Vibe Kanban commits them itself. It never uses the agent's final reply as the commit message. Every agent except Amp, Cursor Agent and Factory Droid first writes the message in a run with no tools: OpenCode v2 answers from the session without adding to it, OpenCode answers in a copy of the session that it then deletes, and the others use a fresh one-shot run that receives file names and change status. Amp, Cursor Agent and Factory Droid commit through the follow-up message, and anything that is still left gets the default message. The message follows your commit conventions and refers only to issue numbers that you wrote in the session. If the message cannot be written, or is not a commit message, the default message is used. One-shot runs of Pi, Gemini CLI, Qwen Code, GitHub Copilot CLI and ZCode can appear in that agent's own session history. A quick chat never commits your working tree.
+If changes are still uncommitted, Vibe Kanban commits them itself. It never uses the agent's final reply as the commit message. Every agent except Amp, Cursor Agent and Factory Droid first writes the message in a run with no tools: OpenCode v2 answers from the session without adding to it, OpenCode answers in a copy of the session that it then deletes, and the others use a fresh one-shot run that receives file names and change status. Amp, Cursor Agent and Factory Droid commit through the follow-up message, and anything that is still left gets the default message. The message follows your commit conventions and refers only to issue numbers that you wrote in the session. If the message cannot be written, or is not a commit message, the default message is used. One-shot runs of Pi, Gemini CLI, Qwen Code, GitHub Copilot CLI, ZCode and Antigravity can appear in that agent's own session history. A quick chat never commits your working tree.
 </Note>

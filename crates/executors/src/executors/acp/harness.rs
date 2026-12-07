@@ -29,12 +29,43 @@ use crate::{
     executors::{ExecutorError, ExecutorExitResult, SpawnedChild, acp::AcpEvent},
 };
 
+/// An agent whose own ACP sessions are continued, instead of a session
+/// rebuilt from Vibe Kanban's copy of the conversation.
+#[derive(Clone, Debug)]
+pub struct NativeAgent {
+    /// Names the agent in errors.
+    pub name: &'static str,
+    /// What to do when the agent reports that it needs authentication.
+    pub login: &'static str,
+    /// Continue each follow-up in a fork of the session it resumes, so every
+    /// turn keeps a session of its own to continue from after a rewind.
+    pub fork_follow_ups: bool,
+    /// The command that serves ACP, for setup errors.
+    pub program: &'static str,
+    /// How to get a version that supports session resume.
+    pub update: &'static str,
+    /// pi-acp can end a turn with `end_turn` after Pi's provider failed.
+    pub pi: bool,
+}
+
+impl NativeAgent {
+    pub const PI: Self = Self {
+        name: "Pi",
+        login: "Pi needs a provider. Run pi and use /login, or set a provider API key in the executor environment.",
+        fork_follow_ups: false,
+        program: "pi-acp",
+        update: "Install pi-acp@0.0.35.",
+        pi: true,
+    };
+}
+
 /// Reusable harness for ACP-based conns (Gemini, Qwen, etc.)
 pub struct AcpAgentHarness {
     session_namespace: String,
     model: Option<String>,
+    reasoning: Option<String>,
     mode: Option<String>,
-    native_sessions: bool,
+    native: Option<NativeAgent>,
     auto_approve_tools: bool,
 }
 
@@ -51,8 +82,9 @@ impl AcpAgentHarness {
         Self {
             session_namespace: "gemini_sessions".to_string(),
             model: None,
+            reasoning: None,
             mode: None,
-            native_sessions: false,
+            native: None,
             auto_approve_tools: false,
         }
     }
@@ -62,14 +94,25 @@ impl AcpAgentHarness {
         Self {
             session_namespace: namespace.into(),
             model: None,
+            reasoning: None,
             mode: None,
-            native_sessions: false,
+            native: None,
             auto_approve_tools: false,
         }
     }
 
-    pub fn with_native_sessions(mut self) -> Self {
-        self.native_sessions = true;
+    pub fn with_native_sessions(self) -> Self {
+        self.with_native_agent(NativeAgent::PI)
+    }
+
+    pub fn with_native_agent(mut self, agent: NativeAgent) -> Self {
+        self.native = Some(agent);
+        self
+    }
+
+    /// The agent's thought-level session option, for native sessions.
+    pub fn with_reasoning(mut self, reasoning: impl Into<String>) -> Self {
+        self.reasoning = Some(reasoning.into());
         self
     }
 
@@ -115,7 +158,7 @@ impl AcpAgentHarness {
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(if self.native_sessions {
+            .stderr(if self.native.is_some() {
                 Stdio::null()
             } else {
                 Stdio::piped()
@@ -141,11 +184,13 @@ impl AcpAgentHarness {
             CommitReminder::from_env(&env),
             Some(exit_tx),
             self.session_namespace.clone(),
-            self.native_sessions,
-            self.native_sessions
-                .then(|| super::super::pi::session_map(&env))
-                .flatten(),
+            self.native.clone(),
+            self.native
+                .as_ref()
+                .filter(|agent| agent.pi)
+                .and_then(|_| super::super::pi::session_map(&env)),
             self.model.clone(),
+            self.reasoning.clone(),
             self.mode.clone(),
             approvals,
             self.auto_approve_tools,
@@ -178,7 +223,7 @@ impl AcpAgentHarness {
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(if self.native_sessions {
+            .stderr(if self.native.is_some() {
                 Stdio::null()
             } else {
                 Stdio::piped()
@@ -204,11 +249,13 @@ impl AcpAgentHarness {
             CommitReminder::from_env(&env),
             Some(exit_tx),
             self.session_namespace.clone(),
-            self.native_sessions,
-            self.native_sessions
-                .then(|| super::super::pi::session_map(&env))
-                .flatten(),
+            self.native.clone(),
+            self.native
+                .as_ref()
+                .filter(|agent| agent.pi)
+                .and_then(|_| super::super::pi::session_map(&env)),
             self.model.clone(),
+            self.reasoning.clone(),
             self.mode.clone(),
             approvals,
             self.auto_approve_tools,
@@ -233,9 +280,10 @@ impl AcpAgentHarness {
         reminder: Option<CommitReminder>,
         exit_signal: Option<tokio::sync::oneshot::Sender<ExecutorExitResult>>,
         session_namespace: String,
-        native_sessions: bool,
+        native: Option<NativeAgent>,
         pi_session_map: Option<PathBuf>,
         model: Option<String>,
+        reasoning: Option<String>,
         mode: Option<String>,
         approvals: Option<std::sync::Arc<dyn ExecutorApprovalService>>,
         auto_approve_tools: bool,
@@ -348,7 +396,7 @@ impl AcpAgentHarness {
                         let (event_tx, mut event_rx) =
                             mpsc::unbounded_channel::<crate::executors::acp::AcpEvent>();
 
-                        if native_sessions {
+                        if let Some(agent) = native {
                             let client = AcpClient::new(event_tx, approvals, cancel.clone())
                                 .auto_approving_tools(auto_approve_tools);
                             // Native load replays prior messages. Keep them out of this turn.
@@ -367,9 +415,10 @@ impl AcpAgentHarness {
                             let mut turn = Box::pin(run_native_turn(
                                 &conn,
                                 &client,
+                                &agent,
                                 cwd,
                                 existing_session,
-                                model,
+                                NativeSettings { model, reasoning, mode },
                                 prompt,
                                 reminder,
                                 pi_session_map.as_deref(),
@@ -390,7 +439,7 @@ impl AcpAgentHarness {
                             }
                             // pi-acp can return end_turn after Pi's provider rejected the request.
                             let result = result.and_then(|_| {
-                                if produced_output || cancel.is_cancelled() {
+                                if !agent.pi || produced_output || cancel.is_cancelled() {
                                     Ok(())
                                 } else {
                                     Err(crate::executors::utils::agent_error(
@@ -679,25 +728,191 @@ impl AcpAgentHarness {
 }
 
 pub(in crate::executors) fn pi_error(stage: &str, error: proto::Error) -> ExecutorError {
+    native_error(&NativeAgent::PI, stage, error)
+}
+
+pub(in crate::executors) fn native_error(
+    agent: &NativeAgent,
+    stage: &str,
+    error: proto::Error,
+) -> ExecutorError {
     if error.code == proto::ErrorCode::AuthRequired {
-        return ExecutorError::AuthRequired(
-            "Pi needs a provider. Run pi and use /login, or set a provider API key in the executor environment."
-                .to_string(),
-        );
+        return ExecutorError::AuthRequired(agent.login.to_string());
     }
-    ExecutorError::Io(std::io::Error::other(format!(
-        "Pi ACP {stage} failed (code {}). Check the configured model and Pi installation.",
-        i32::from(error.code)
-    )))
+    let code = i32::from(error.code);
+    if agent.pi {
+        // Pi's errors can carry the provider's response.
+        return crate::executors::utils::agent_error(format!(
+            "Pi ACP {stage} failed (code {code}). Check the configured model and Pi installation."
+        ));
+    }
+    let message: String = error.message.chars().take(300).collect();
+    crate::executors::utils::agent_error(format!(
+        "{} ACP {stage} failed (code {code}): {message}",
+        agent.name
+    ))
+}
+
+/// What the turn asks of the session before the prompt is sent.
+pub(in crate::executors) struct NativeSettings {
+    pub model: Option<String>,
+    /// A value of the agent's thought-level option.
+    pub reasoning: Option<String>,
+    /// A session mode, such as `plan`.
+    pub mode: Option<String>,
+}
+
+/// The selectors a session advertised when it was created, loaded or forked.
+#[derive(Default)]
+pub(in crate::executors) struct SessionSelectors {
+    pub modes: Option<proto::SessionModeState>,
+    pub models: Option<proto::SessionModelState>,
+    pub config_options: Vec<proto::SessionConfigOption>,
+}
+
+impl SessionSelectors {
+    pub fn from_parts(
+        modes: Option<proto::SessionModeState>,
+        models: Option<proto::SessionModelState>,
+        config_options: Option<Vec<proto::SessionConfigOption>>,
+    ) -> Self {
+        Self {
+            modes,
+            models,
+            config_options: config_options.unwrap_or_default(),
+        }
+    }
+
+    /// The option of `category`, or failing that the one whose id is the
+    /// category's name.
+    pub fn option(
+        &self,
+        category: proto::SessionConfigOptionCategory,
+    ) -> Option<&proto::SessionConfigOption> {
+        let id = serde_json::to_value(&category)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned));
+        self.config_options
+            .iter()
+            .find(|option| option.category.as_ref() == Some(&category))
+            .or_else(|| {
+                self.config_options
+                    .iter()
+                    .find(|option| Some(&*option.id.0) == id.as_deref())
+            })
+    }
+}
+
+/// The values a select option offers, with their names, groups flattened.
+pub(in crate::executors) fn select_values(
+    option: &proto::SessionConfigOption,
+) -> Vec<(String, String)> {
+    let proto::SessionConfigKind::Select(select) = &option.kind else {
+        return Vec::new();
+    };
+    let options: Vec<&proto::SessionConfigSelectOption> = match &select.options {
+        proto::SessionConfigSelectOptions::Ungrouped(options) => options.iter().collect(),
+        proto::SessionConfigSelectOptions::Grouped(groups) => {
+            groups.iter().flat_map(|group| &group.options).collect()
+        }
+        _ => Vec::new(),
+    };
+    options
+        .into_iter()
+        .map(|option| (option.value.0.to_string(), option.name.clone()))
+        .collect()
+}
+
+/// Applies the turn's model, thought level and mode to the session. Pi takes
+/// its model through the `model` option without advertising it.
+pub(in crate::executors) async fn apply_settings(
+    conn: &proto::ClientSideConnection,
+    agent: &NativeAgent,
+    session_id: &proto::SessionId,
+    mut selectors: SessionSelectors,
+    settings: NativeSettings,
+) -> Result<(), ExecutorError> {
+    use proto::SessionConfigOptionCategory as Category;
+    let set_option = |id: proto::SessionConfigId, value: String| {
+        conn.set_session_config_option(proto::SetSessionConfigOptionRequest::new(
+            session_id.clone(),
+            id,
+            value,
+        ))
+    };
+    if let Some(model) = settings.model {
+        let model_option = selectors
+            .option(Category::Model)
+            .map(|option| option.id.clone());
+        match (model_option, &selectors.models) {
+            (Some(id), _) => {
+                // The thought levels and modes the new model offers.
+                selectors.config_options = set_option(id, model)
+                    .await
+                    .map_err(|e| native_error(agent, "model selection", e))?
+                    .config_options;
+            }
+            (None, Some(_)) if !agent.pi => {
+                conn.set_session_model(proto::SetSessionModelRequest::new(
+                    session_id.clone(),
+                    model,
+                ))
+                .await
+                .map_err(|e| native_error(agent, "model selection", e))?;
+            }
+            (None, _) => {
+                set_option("model".into(), model)
+                    .await
+                    .map_err(|e| native_error(agent, "model selection", e))?;
+            }
+        }
+    }
+    if let Some(level) = settings.reasoning {
+        let option = selectors.option(Category::ThoughtLevel).ok_or_else(|| {
+            crate::executors::utils::agent_error(format!(
+                "{} offers no thought level for this model, so `{level}` cannot be applied. Choose the default reasoning.",
+                agent.name
+            ))
+        })?;
+        set_option(option.id.clone(), level)
+            .await
+            .map_err(|e| native_error(agent, "thought level selection", e))?;
+    }
+    if let Some(mode) = settings.mode {
+        if let Some(option) = selectors.option(Category::Mode).filter(|option| {
+            select_values(option)
+                .iter()
+                .any(|(value, _)| *value == mode)
+        }) {
+            set_option(option.id.clone(), mode)
+                .await
+                .map_err(|e| native_error(agent, "mode selection", e))?;
+        } else if selectors
+            .modes
+            .as_ref()
+            .is_some_and(|modes| modes.available_modes.iter().any(|m| *m.id.0 == *mode))
+        {
+            conn.set_session_mode(proto::SetSessionModeRequest::new(session_id.clone(), mode))
+                .await
+                .map_err(|e| native_error(agent, "mode selection", e))?;
+        } else {
+            return Err(crate::executors::utils::agent_error(format!(
+                "{} did not offer the `{mode}` mode, so the turn was not started.",
+                agent.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn run_native_turn(
     conn: &proto::ClientSideConnection,
     client: &AcpClient,
+    agent: &NativeAgent,
     cwd: PathBuf,
     existing_session: Option<String>,
-    model: Option<String>,
+    settings: NativeSettings,
     prompt: String,
     mut reminder: Option<CommitReminder>,
     pi_session_map: Option<&Path>,
@@ -707,27 +922,48 @@ async fn run_native_turn(
         _ = cancel.cancelled() => return Ok(()),
         result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             let initialized = conn.initialize(proto::InitializeRequest::new(proto::ProtocolVersion::V1))
-                .await.map_err(|e| pi_error("initialization", e))?;
-            let session_id = if let Some(id) = existing_session {
-                let id = proto::SessionId::new(id);
-                if !initialized.agent_capabilities.load_session {
-                    return Err(ExecutorError::FollowUpNotSupported(
-                        "The installed pi-acp adapter does not support session/load. Install pi-acp@0.0.35.".into(),
-                    ));
+                .await.map_err(|e| native_error(agent, "initialization", e))?;
+            let (session_id, selectors) = match existing_session {
+                Some(id) if agent.fork_follow_ups => {
+                    if initialized.agent_capabilities.session_capabilities.fork.is_none() {
+                        return Err(ExecutorError::FollowUpNotSupported(format!(
+                            "The installed {} does not support session/fork. {}",
+                            agent.program, agent.update
+                        )));
+                    }
+                    let forked = conn
+                        .fork_session(proto::ForkSessionRequest::new(id, cwd))
+                        .await
+                        .map_err(|e| native_error(agent, "session fork", e))?;
+                    (forked.session_id, SessionSelectors::from_parts(forked.modes, forked.models, forked.config_options))
                 }
-                conn.load_session(proto::LoadSessionRequest::new(id.clone(), cwd))
-                    .await.map_err(|e| pi_error("session resume", e))?;
-                id
-            } else {
-                conn.new_session(proto::NewSessionRequest::new(cwd))
-                    .await.map_err(|e| pi_error("session creation", e))?.session_id
+                Some(id) => {
+                    let id = proto::SessionId::new(id);
+                    if !initialized.agent_capabilities.load_session {
+                        return Err(ExecutorError::FollowUpNotSupported(format!(
+                            "The installed {} adapter does not support session/load. {}",
+                            agent.program, agent.update
+                        )));
+                    }
+                    let loaded = conn
+                        .load_session(proto::LoadSessionRequest::new(id.clone(), cwd))
+                        .await
+                        .map_err(|e| native_error(agent, "session resume", e))?;
+                    (id, SessionSelectors::from_parts(loaded.modes, loaded.models, loaded.config_options))
+                }
+                None => {
+                    let created = conn
+                        .new_session(proto::NewSessionRequest::new(cwd))
+                        .await
+                        .map_err(|e| native_error(agent, "session creation", e))?;
+                    (created.session_id, SessionSelectors::from_parts(created.modes, created.models, created.config_options))
+                }
             };
-            if let Some(model) = model {
-                conn.set_session_config_option(proto::SetSessionConfigOptionRequest::new(session_id.clone(), "model", model))
-                    .await.map_err(|e| pi_error("model selection", e))?;
-            }
+            apply_settings(conn, agent, &session_id, selectors, settings).await?;
             Ok::<_, ExecutorError>(session_id)
-        }) => result.map_err(|_| ExecutorError::Io(std::io::Error::other("Pi ACP setup timed out. Check that pi-acp and Pi start on this host.")))??,
+        }) => result.map_err(|_| crate::executors::utils::agent_error(format!(
+            "{} ACP setup timed out. Check that {} starts on this host.", agent.name, agent.program
+        )))??,
     };
 
     client.start_turn(&session_id, &prompt);
@@ -745,7 +981,7 @@ async fn run_native_turn(
         tokio::pin!(response);
         let stop_reason = tokio::select! {
             result = &mut response => {
-                let result = result.map_err(|e| pi_error("prompt", e))?;
+                let result = result.map_err(|e| native_error(agent, "prompt", e))?;
                 if result.stop_reason == proto::StopReason::EndTurn
                     && let Some(session_map) = pi_session_map
                     && let Ok(Some(error)) = tokio::time::timeout(
@@ -772,8 +1008,9 @@ async fn run_native_turn(
                 model_context_window: 0,
             }));
         }
+        // Compaction edits nothing, so it gets no commit reminder.
         let next = match (stop_reason == proto::StopReason::EndTurn, reminder.take()) {
-            (true, Some(reminder)) => reminder.prompt().await,
+            (true, Some(reminder)) if !compacting => reminder.prompt().await,
             _ => None,
         };
         let Some(next) = next else {
@@ -826,6 +1063,10 @@ for line in sys.stdin:
 "#;
 
     async fn run(harness: AcpAgentHarness) -> (Vec<String>, Vec<AcpEvent>) {
+        run_prompt(harness, "Fix the fixture").await
+    }
+
+    async fn run_prompt(harness: AcpAgentHarness, prompt: &str) -> (Vec<String>, Vec<AcpEvent>) {
         let fixture = tempfile::tempdir().unwrap();
         let repo = fixture.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
@@ -856,7 +1097,7 @@ for line in sys.stdin:
         let mut spawned = harness
             .spawn_with_command(
                 &repo,
-                "Fix the fixture".into(),
+                prompt.into(),
                 command,
                 &env,
                 &CmdOverrides::default(),
@@ -936,6 +1177,14 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    #[ignore = "runs a python3 ACP agent fixture"]
+    async fn native_compaction_gets_no_commit_reminder() {
+        let (prompts, _) =
+            run_prompt(AcpAgentHarness::new().with_native_sessions(), "/compact").await;
+        assert_eq!(prompts, ["/compact"]);
+    }
+
+    #[tokio::test]
     #[ignore = "runs a python3 ACP agent fixture and writes ~/.vibe-kanban session history"]
     async fn replayed_session_reminds_once_and_reports_usage() {
         let namespace = format!("acp-reminder-fixture-{}", uuid::Uuid::new_v4());
@@ -945,5 +1194,172 @@ for line in sys.stdin:
             let _ = std::fs::remove_dir_all(manager.base_dir());
         }
         check(&prompts, &events);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod native_agent_tests {
+    use tokio::io::AsyncReadExt;
+
+    use super::*;
+    use crate::command::CommandParts;
+
+    /// Records every request. Sessions advertise model, thought-level and
+    /// mode selectors; a fork answers with a session of its own, on a model
+    /// whose thought levels appear only once another model is selected.
+    const AGENT: &str = r#"
+import json, sys
+calls = []
+def send(m): sys.stdout.write(json.dumps({"jsonrpc": "2.0", **m}) + "\n"); sys.stdout.flush()
+def select(id, category, current, values):
+    return {"id": id, "name": id, "category": category, "type": "select", "currentValue": current,
+            "options": [{"value": v, "name": v.title()} for v in values]}
+options = [select("m", "model", "a", ["a", "b"]), select("t", "thought_level", "low", ["low", "high"]),
+           select("agent-mode", "mode", "default", ["default", "plan"])]
+for line in sys.stdin:
+    msg = json.loads(line); method, rid, p = msg.get("method"), msg.get("id"), msg.get("params", {})
+    if method:
+        calls.append([method, p]); json.dump(calls, open(sys.argv[1], "w"))
+    if method == "initialize":
+        send({"id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {
+            "loadSession": True, "sessionCapabilities": {"fork": {}}}}})
+    elif method == "session/fork":
+        # The forked turn ran on a model without thought levels.
+        send({"id": rid, "result": {"sessionId": "forked", "configOptions": [options[0], options[2]]}})
+    elif method == "session/new":
+        send({"id": rid, "result": {"sessionId": "fresh", "configOptions": options}})
+    elif method == "session/set_config_option":
+        send({"id": rid, "result": {"configOptions": options}})
+    elif method == "session/prompt":
+        send({"method": "session/update", "params": {"sessionId": p["sessionId"], "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}}})
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+    elif rid is not None:
+        send({"id": rid, "result": None})
+"#;
+
+    const FIXTURE: NativeAgent = NativeAgent {
+        name: "Fixture",
+        login: "Sign in to the fixture.",
+        fork_follow_ups: true,
+        program: "fixture",
+        update: "Update the fixture.",
+        pi: false,
+    };
+
+    async fn follow_up(harness: AcpAgentHarness) -> (serde_json::Value, Vec<AcpEvent>, bool) {
+        let fixture = tempfile::tempdir().unwrap();
+        let script = fixture.path().join("agent.py");
+        std::fs::write(&script, AGENT).unwrap();
+        let log = fixture.path().join("calls.json");
+        let command = CommandParts::new(
+            "python3".into(),
+            vec![
+                script.to_string_lossy().into(),
+                log.to_string_lossy().into(),
+            ],
+        );
+        let env = ExecutionEnv::new(Default::default(), false, String::new());
+        let mut spawned = harness
+            .spawn_follow_up_with_command(
+                fixture.path(),
+                "Continue".into(),
+                "turn-1",
+                command,
+                &env,
+                &CmdOverrides::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        let mut stdout = spawned.child.inner().stdout.take().unwrap();
+        let status = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            spawned.exit_signal.take().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let _ = spawned.child.kill().await;
+        let mut output = String::new();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            stdout.read_to_string(&mut output),
+        )
+        .await;
+        let calls = serde_json::from_str(&std::fs::read_to_string(log).unwrap()).unwrap();
+        let events = output
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        (calls, events, matches!(status, ExecutorExitResult::Success))
+    }
+
+    #[tokio::test]
+    #[ignore = "runs a python3 ACP agent fixture"]
+    async fn follow_up_forks_the_turn_and_applies_the_advertised_selectors() {
+        let (calls, events, succeeded) = follow_up(
+            AcpAgentHarness::new()
+                .with_native_agent(FIXTURE)
+                .with_model("b")
+                .with_reasoning("high")
+                .with_mode("plan"),
+        )
+        .await;
+        assert!(succeeded, "{events:?}");
+        let calls: Vec<(String, serde_json::Value)> = serde_json::from_value(calls).unwrap();
+        let methods: Vec<&str> = calls.iter().map(|(method, _)| method.as_str()).collect();
+        assert_eq!(
+            methods,
+            [
+                "initialize",
+                "session/fork",
+                "session/set_config_option",
+                "session/set_config_option",
+                "session/set_config_option",
+                "session/prompt"
+            ]
+        );
+        assert_eq!(calls[1].1["sessionId"], "turn-1");
+        let set: Vec<(&str, &str)> = calls[2..5]
+            .iter()
+            .map(|(_, params)| {
+                (
+                    params["configId"].as_str().unwrap(),
+                    params["value"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(set, [("m", "b"), ("t", "high"), ("agent-mode", "plan")]);
+        assert_eq!(calls[5].1["sessionId"], "forked");
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AcpEvent::SessionStart(id) if id == "forked"))
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "runs a python3 ACP agent fixture"]
+    async fn a_mode_the_session_does_not_offer_fails_the_turn_before_the_prompt() {
+        let (calls, events, succeeded) = follow_up(
+            AcpAgentHarness::new()
+                .with_native_agent(FIXTURE)
+                .with_mode("yolo"),
+        )
+        .await;
+        assert!(!succeeded);
+        let calls: Vec<(String, serde_json::Value)> = serde_json::from_value(calls).unwrap();
+        assert!(
+            calls
+                .iter()
+                .all(|(method, _)| method != "session/prompt"
+                    && method != "session/set_config_option")
+        );
+        assert!(
+            events.iter().any(
+                |event| matches!(event, AcpEvent::Error(message) if message.contains("`yolo`"))
+            )
+        );
     }
 }

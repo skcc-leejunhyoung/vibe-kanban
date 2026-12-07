@@ -27,6 +27,12 @@ pub enum ModelSelection {
     SessionModel(String),
     /// `session/set_config_option` for the `model` option.
     ConfigOption(String),
+    /// The model and thought level among the selectors the session offers.
+    Native {
+        agent: super::harness::NativeAgent,
+        model: Option<String>,
+        reasoning: Option<String>,
+    },
 }
 
 fn protocol_error(stage: &str, error: proto::Error) -> ExecutorError {
@@ -87,12 +93,32 @@ pub async fn generate_text(
                 conn.initialize(proto::InitializeRequest::new(proto::ProtocolVersion::V1))
                     .await
                     .map_err(|e| protocol_error("initialization", e))?;
-                let session = conn
+                let created = conn
                     .new_session(proto::NewSessionRequest::new(cwd))
                     .await
-                    .map_err(|e| protocol_error("session creation", e))?
-                    .session_id;
+                    .map_err(|e| protocol_error("session creation", e))?;
+                let session = created.session_id;
                 match model {
+                    ModelSelection::Native {
+                        agent,
+                        model,
+                        reasoning,
+                    } => {
+                        let selectors = super::harness::SessionSelectors::from_parts(
+                            created.modes,
+                            created.models,
+                            created.config_options,
+                        );
+                        let settings = super::harness::NativeSettings {
+                            model,
+                            reasoning,
+                            mode: None,
+                        };
+                        super::harness::apply_settings(
+                            &conn, &agent, &session, selectors, settings,
+                        )
+                        .await?;
+                    }
                     ModelSelection::None => {}
                     ModelSelection::SessionModel(id) => {
                         conn.set_session_model(proto::SetSessionModelRequest::new(

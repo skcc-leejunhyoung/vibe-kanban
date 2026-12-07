@@ -467,7 +467,8 @@ export function ModelSelectorContainer({
     const needsModel =
       reasoningId &&
       (agent === BaseCodingAgent.OPENCODE_V2 ||
-        agent === BaseCodingAgent.ZCODE) &&
+        agent === BaseCodingAgent.ZCODE ||
+        agent === BaseCodingAgent.ANTIGRAVITY) &&
       !executorConfig?.model_id &&
       !presetOptions?.model_id;
     onOverrideChange({
