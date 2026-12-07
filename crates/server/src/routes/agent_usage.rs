@@ -22,6 +22,7 @@ use crate::{DeploymentImpl, error::ApiError};
 const REFRESH: Duration = Duration::from_secs(5 * 60);
 static CLAUDE_USAGE: LazyLock<Mutex<UsageCache>> = LazyLock::new(Default::default);
 static CODEX_USAGE: LazyLock<Mutex<UsageCache>> = LazyLock::new(Default::default);
+static ANTIGRAVITY_USAGE: LazyLock<Mutex<UsageCache>> = LazyLock::new(Default::default);
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct AgentUsage {
@@ -54,9 +55,10 @@ async fn get_usage(
     let cache = match executor {
         BaseCodingAgent::ClaudeCode => &*CLAUDE_USAGE,
         BaseCodingAgent::Codex => &*CODEX_USAGE,
+        BaseCodingAgent::Antigravity => &*ANTIGRAVITY_USAGE,
         _ => {
             return Err(ApiError::BadRequest(
-                "Usage is only available for Claude Code and Codex".into(),
+                "Usage is only available for Claude Code, Codex and Antigravity".into(),
             ));
         }
     };
@@ -83,6 +85,16 @@ async fn get_usage(
             }
             Some(CodingAgent::Codex(codex)) if !codex.oss.unwrap_or(false) => {
                 codex.read_account_usage().await
+            }
+            Some(CodingAgent::Antigravity(agy)) => {
+                agy.read_account_usage()
+                    .await
+                    .map(|windows| AgentUsageSnapshot {
+                        windows,
+                        reset_credits: None,
+                        reset_credit_expirations: Vec::new(),
+                        credits: None,
+                    })
             }
             _ => Err(ExecutorError::Io(std::io::Error::other(
                 "Usage unavailable",

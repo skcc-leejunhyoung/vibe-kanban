@@ -77,6 +77,9 @@ pub async fn read_agent_config(
                 Ok(None) => Ok(serde_json::json!({})),
                 Err(_) => Ok(serde_json::from_str(&file_content)?),
             }
+        } else if file_content.trim().is_empty() {
+            // Antigravity creates its MCP file empty.
+            Ok(mcp_config.template.clone())
         } else {
             Ok(serde_json::from_str(&file_content)?)
         }
@@ -458,5 +461,20 @@ mod antigravity_tests {
         assert_eq!(servers["playwright"]["command"], "npx");
         let config = agent.get_mcp_config();
         assert_eq!(config.servers_path, ["mcpServers"]);
+    }
+
+    /// `agy` creates `mcp_config.json` empty; it reads as no servers.
+    #[tokio::test]
+    async fn an_empty_json_file_reads_as_the_template() {
+        let agent: CodingAgent =
+            serde_json::from_value(serde_json::json!({"ANTIGRAVITY": {}})).unwrap();
+        let config = agent.get_mcp_config();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mcp_config.json");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(
+            read_agent_config(&file, &config).await.unwrap(),
+            serde_json::json!({"mcpServers": {}})
+        );
     }
 }

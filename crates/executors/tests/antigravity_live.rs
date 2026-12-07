@@ -336,10 +336,11 @@ async fn reads_a_chat_attachment_by_its_path() {
     let dir = tempfile::tempdir().unwrap();
     let attachments = dir.path().join(".vibe-attachments");
     std::fs::create_dir(&attachments).unwrap();
-    // A 2x2 solid red PNG.
+    // A valid 16x16 solid red PNG: agy refuses a corrupt image, and the model
+    // could then guess the colour from the bytes.
     let png = base64::Engine::decode(
         &base64::engine::general_purpose::STANDARD,
-        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4z8DAwMDAwMDAAAsUAf8XZjzNAAAAAElFTkSuQmCC",
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP4z8BAEiJN9aiGUQ1DSgMAkPn/Afnh+ngAAAAASUVORK5CYII=",
     )
     .unwrap();
     std::fs::write(attachments.join("swatch.png"), png).unwrap();
@@ -350,6 +351,15 @@ async fn reads_a_chat_attachment_by_its_path() {
         "![swatch](.vibe-attachments/swatch.png)\nWhat single color fills this image? Reply with one lowercase word.",
     )
     .await;
+    // agy opened the image with its own file tool.
+    assert!(
+        answer.events.iter().any(|event| matches!(event,
+            AcpEvent::ToolUpdate(update)
+                if update.fields.status == Some(agent_client_protocol::ToolCallStatus::Completed)
+                    && update.fields.title.as_deref().is_some_and(|title| title.contains("swatch.png")))),
+        "{:?}",
+        answer.events
+    );
     assert!(answer.succeeded, "{:?}", errors(&answer));
     eprintln!("answer: {}", answer.text);
     assert!(

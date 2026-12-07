@@ -867,13 +867,10 @@ pub(in crate::executors) async fn apply_settings(
             }
         }
     }
-    if let Some(level) = settings.reasoning {
-        let option = selectors.option(Category::ThoughtLevel).ok_or_else(|| {
-            crate::executors::utils::agent_error(format!(
-                "{} offers no thought level for this model, so `{level}` cannot be applied. Choose the default reasoning.",
-                agent.name
-            ))
-        })?;
+    // A model without thought levels has none to set.
+    if let Some(level) = settings.reasoning
+        && let Some(option) = selectors.option(Category::ThoughtLevel)
+    {
         set_option(option.id.clone(), level)
             .await
             .map_err(|e| native_error(agent, "thought level selection", e))?;
@@ -993,6 +990,14 @@ async fn run_native_turn(
                 }
                 result.stop_reason
             }
+            // A denial with a reason stops the prompt; the reason goes next.
+            _ = client.feedback_queued() => {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    conn.cancel(proto::CancelNotification::new(session_id.clone())).await?;
+                    response.await
+                }).await;
+                proto::StopReason::Cancelled
+            }
             _ = cancel.cancelled() => {
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
                     conn.cancel(proto::CancelNotification::new(session_id)).await?;
@@ -1001,6 +1006,11 @@ async fn run_native_turn(
                 return Ok(());
             }
         };
+        let feedback = client.drain_feedback().await.join("\n");
+        if !feedback.trim().is_empty() {
+            prompt = feedback.trim().to_owned();
+            continue;
+        }
         if compacting {
             // Pi reports no context size until the next reply after compaction.
             client.report(AcpEvent::TokenUsage(crate::logs::TokenUsageInfo {
@@ -1336,6 +1346,154 @@ for line in sys.stdin:
             events
                 .iter()
                 .any(|event| matches!(event, AcpEvent::SessionStart(id) if id == "forked"))
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "runs a python3 ACP agent fixture"]
+    async fn a_thought_level_is_skipped_on_a_model_without_levels() {
+        // The forked session is on a model with no thought-level option.
+        let (calls, events, succeeded) = follow_up(
+            AcpAgentHarness::new()
+                .with_native_agent(FIXTURE)
+                .with_reasoning("high"),
+        )
+        .await;
+        assert!(succeeded, "{events:?}");
+        let calls: Vec<(String, serde_json::Value)> = serde_json::from_value(calls).unwrap();
+        assert!(
+            calls
+                .iter()
+                .all(|(method, _)| method != "session/set_config_option")
+        );
+        assert!(calls.iter().any(|(method, _)| method == "session/prompt"));
+    }
+
+    /// Asks to run a tool on the first prompt and ends that prompt only when
+    /// cancelled; later prompts end at once.
+    const DENIED_AGENT: &str = r#"
+import json, sys
+log = {"prompts": [], "calls": [], "permission": None}
+def save(): json.dump(log, open(sys.argv[1], "w"))
+def send(m): sys.stdout.write(json.dumps({"jsonrpc": "2.0", **m}) + "\n"); sys.stdout.flush()
+pending = None
+for line in sys.stdin:
+    msg = json.loads(line); method, rid, p = msg.get("method"), msg.get("id"), msg.get("params", {})
+    if method:
+        log["calls"].append(method); save()
+    if method == "initialize":
+        send({"id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"id": rid, "result": {"sessionId": "denied"}})
+    elif method == "session/prompt":
+        log["prompts"].append(p["prompt"][0]["text"]); save()
+        if len(log["prompts"]) == 1:
+            pending = rid
+            send({"id": 900, "method": "session/request_permission", "params": {
+                "sessionId": "denied", "toolCall": {"toolCallId": "t1", "title": "Run npm install"},
+                "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+        else:
+            send({"id": rid, "result": {"stopReason": "end_turn"}})
+    elif rid == 900 and "result" in msg:
+        log["permission"] = msg["result"]["outcome"]; save()
+    elif method == "session/cancel" and pending is not None:
+        send({"id": pending, "result": {"stopReason": "cancelled"}}); pending = None
+    elif rid is not None and method:
+        send({"id": rid, "result": None})
+"#;
+
+    /// Denies every tool request with a reason.
+    struct DenyWithReason;
+
+    #[async_trait::async_trait]
+    impl ExecutorApprovalService for DenyWithReason {
+        async fn create_tool_approval(
+            &self,
+            _: &str,
+        ) -> Result<String, crate::approvals::ExecutorApprovalError> {
+            Ok("approval".into())
+        }
+        async fn create_question_approval(
+            &self,
+            _: &str,
+            _: usize,
+        ) -> Result<String, crate::approvals::ExecutorApprovalError> {
+            Ok("question".into())
+        }
+        async fn wait_tool_approval(
+            &self,
+            _: &str,
+            _: CancellationToken,
+        ) -> Result<ApprovalStatus, crate::approvals::ExecutorApprovalError> {
+            Ok(ApprovalStatus::Denied {
+                reason: Some("Use pnpm instead.".into()),
+            })
+        }
+        async fn wait_question_answer(
+            &self,
+            _: &str,
+            _: CancellationToken,
+        ) -> Result<
+            workspace_utils::approvals::QuestionStatus,
+            crate::approvals::ExecutorApprovalError,
+        > {
+            Ok(workspace_utils::approvals::QuestionStatus::TimedOut)
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "runs a python3 ACP agent fixture"]
+    async fn a_denial_reason_stops_the_prompt_and_is_sent_next() {
+        let fixture = tempfile::tempdir().unwrap();
+        let script = fixture.path().join("agent.py");
+        std::fs::write(&script, DENIED_AGENT).unwrap();
+        let log = fixture.path().join("log.json");
+        let command = CommandParts::new(
+            "python3".into(),
+            vec![
+                script.to_string_lossy().into(),
+                log.to_string_lossy().into(),
+            ],
+        );
+        let env = ExecutionEnv::new(Default::default(), false, String::new());
+        let mut spawned = AcpAgentHarness::new()
+            .with_native_agent(FIXTURE)
+            .spawn_with_command(
+                fixture.path(),
+                "Install the dependencies".into(),
+                command,
+                &env,
+                &CmdOverrides::default(),
+                Some(std::sync::Arc::new(DenyWithReason)),
+            )
+            .await
+            .unwrap();
+        let status = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            spawned.exit_signal.take().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let _ = spawned.child.kill().await;
+        assert!(matches!(status, ExecutorExitResult::Success));
+        let log: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(log).unwrap()).unwrap();
+        assert_eq!(
+            log["permission"],
+            serde_json::json!({"outcome": "selected", "optionId": "no"})
+        );
+        assert!(
+            log["calls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|call| call == "session/cancel")
+        );
+        assert_eq!(
+            log["prompts"],
+            serde_json::json!(["Install the dependencies", "Use pnpm instead."])
         );
     }
 

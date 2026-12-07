@@ -198,45 +198,42 @@ describe.each([
   BaseCodingAgent.OPENCODE_V2,
   BaseCodingAgent.ZCODE,
   BaseCodingAgent.ANTIGRAVITY,
-])(
-  '%s default model reasoning',
-  (agent) => {
-    it('sends the actual default provider and model with the chosen effort', async () => {
-      discovery.config = {
-        ...modelConfig,
-        providers: [
-          { id: 'first', name: 'First' },
-          { id: 'second', name: 'Second' },
-        ],
-        models: [
-          { ...modelConfig.models[0], id: 'other', provider_id: 'first' },
-          { ...modelConfig.models[0], id: 'default', provider_id: 'second' },
-        ],
-        default_model: 'second/default',
-      };
-      const onChange = vi.fn();
-      await act(() =>
-        root.render(
-          <ModelSelectorContainer
-            agent={agent}
-            workspaceId={undefined}
-            presets={[]}
-            selectedPreset={null}
-            executorConfig={{ executor: agent }}
-            presetOptions={null}
-            onOverrideChange={onChange}
-          />
-        )
-      );
-      expect(popover.selectedModelId).toBe('default');
-      await act(() => popover.onReasoningSelect('high'));
-      expect(onChange).toHaveBeenCalledWith({
-        model_id: 'second/default',
-        reasoning_id: 'high',
-      });
+])('%s default model reasoning', (agent) => {
+  it('sends the actual default provider and model with the chosen effort', async () => {
+    discovery.config = {
+      ...modelConfig,
+      providers: [
+        { id: 'first', name: 'First' },
+        { id: 'second', name: 'Second' },
+      ],
+      models: [
+        { ...modelConfig.models[0], id: 'other', provider_id: 'first' },
+        { ...modelConfig.models[0], id: 'default', provider_id: 'second' },
+      ],
+      default_model: 'second/default',
+    };
+    const onChange = vi.fn();
+    await act(() =>
+      root.render(
+        <ModelSelectorContainer
+          agent={agent}
+          workspaceId={undefined}
+          presets={[]}
+          selectedPreset={null}
+          executorConfig={{ executor: agent }}
+          presetOptions={null}
+          onOverrideChange={onChange}
+        />
+      )
+    );
+    expect(popover.selectedModelId).toBe('default');
+    await act(() => popover.onReasoningSelect('high'));
+    expect(onChange).toHaveBeenCalledWith({
+      model_id: 'second/default',
+      reasoning_id: 'high',
     });
-  }
-);
+  });
+});
 
 describe('ModelSelectorContainer with session overrides', () => {
   let current: ExecutorConfig | null = null;

@@ -38,6 +38,7 @@ pub struct AcpClient {
     event_tx: mpsc::UnboundedSender<AcpEvent>,
     approvals: Option<Arc<dyn ExecutorApprovalService>>,
     feedback_queue: Arc<Mutex<Vec<String>>>,
+    feedback_ready: Arc<tokio::sync::Notify>,
     cancel: CancellationToken,
     replaying: Arc<AtomicBool>,
     /// The last usage reported while a session was being loaded or its model
@@ -59,6 +60,7 @@ impl AcpClient {
             event_tx,
             approvals,
             feedback_queue: Arc::new(Mutex::new(Vec::new())),
+            feedback_ready: Arc::default(),
             cancel,
             replaying: Arc::new(AtomicBool::new(false)),
             setup_usage: Arc::default(),
@@ -121,6 +123,18 @@ impl AcpClient {
         if !trimmed.is_empty() {
             let mut q = self.feedback_queue.lock().await;
             q.push(trimmed);
+            self.feedback_ready.notify_one();
+        }
+    }
+
+    /// Resolves once feedback is waiting. A wake-up left over from feedback
+    /// that was already drained is ignored.
+    pub(super) async fn feedback_queued(&self) {
+        loop {
+            self.feedback_ready.notified().await;
+            if !self.feedback_queue.lock().await.is_empty() {
+                return;
+            }
         }
     }
 

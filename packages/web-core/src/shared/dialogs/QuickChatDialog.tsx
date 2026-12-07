@@ -43,7 +43,10 @@ import { toPrettyCase } from '@/shared/lib/string';
 import { formatRelativeTime } from '@/shared/lib/date';
 import WYSIWYGEditor from '@/shared/components/WYSIWYGEditor';
 import { AgentIcon } from '@/shared/components/AgentIcon';
-import { ChatUsageIndicator } from '@/shared/components/ChatUsageIndicator';
+import {
+  ChatUsageIndicator,
+  agentReportsUsage,
+} from '@/shared/components/ChatUsageIndicator';
 import { ModelSelectorContainer } from '@/shared/components/ModelSelectorContainer';
 import { PaneWidthProvider } from '@/shared/components/workspace-panes/PaneWidthContext';
 import {
@@ -700,8 +703,7 @@ function QuickChatHostPanel({
                 />
               )}
               contextUsage={
-                effectiveExecutor === BaseCodingAgent.CLAUDE_CODE ||
-                effectiveExecutor === BaseCodingAgent.CODEX ? (
+                agentReportsUsage(effectiveExecutor) ? (
                   <ChatUsageIndicator
                     agent={effectiveExecutor}
                     hostId={hostId}

@@ -22,7 +22,10 @@ import {
   type ReviewError,
 } from 'shared/types';
 import { AgentIcon } from '@/shared/components/AgentIcon';
-import { ChatUsageIndicator } from '@/shared/components/ChatUsageIndicator';
+import {
+  ChatUsageIndicator,
+  agentReportsUsage,
+} from '@/shared/components/ChatUsageIndicator';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import { workspaceSessionKeys } from '@/shared/hooks/workspaceSessionKeys';
 import { useWorkspaceExecution } from '@/shared/hooks/useWorkspaceExecution';
@@ -2677,9 +2680,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       supportsContextUsage={supportsContextUsage}
       contextUsage={
         effectiveExecutor &&
-        (supportsContextUsage ||
-          effectiveExecutor === BaseCodingAgent.CLAUDE_CODE ||
-          effectiveExecutor === BaseCodingAgent.CODEX) ? (
+        (supportsContextUsage || agentReportsUsage(effectiveExecutor)) ? (
           <ChatUsageIndicator
             agent={effectiveExecutor}
             tokenUsageInfo={tokenUsageInfo}

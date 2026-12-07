@@ -102,6 +102,7 @@ vi.mock('@/shared/components/WYSIWYGEditor', () => ({ default: () => null }));
 vi.mock('@/shared/components/AgentIcon', () => ({ AgentIcon: () => null }));
 vi.mock('@/shared/components/ChatUsageIndicator', () => ({
   ChatUsageIndicator: () => null,
+  agentReportsUsage: () => false,
 }));
 vi.mock('@/shared/components/ModelSelectorContainer', () => ({
   ModelSelectorContainer: () => null,

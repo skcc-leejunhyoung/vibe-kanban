@@ -32,6 +32,7 @@ pub enum ModelSelection {
         agent: super::harness::NativeAgent,
         model: Option<String>,
         reasoning: Option<String>,
+        mode: Option<String>,
     },
 }
 
@@ -103,6 +104,7 @@ pub async fn generate_text(
                         agent,
                         model,
                         reasoning,
+                        mode,
                     } => {
                         let selectors = super::harness::SessionSelectors::from_parts(
                             created.modes,
@@ -112,7 +114,7 @@ pub async fn generate_text(
                         let settings = super::harness::NativeSettings {
                             model,
                             reasoning,
-                            mode: None,
+                            mode,
                         };
                         super::harness::apply_settings(
                             &conn, &agent, &session, selectors, settings,

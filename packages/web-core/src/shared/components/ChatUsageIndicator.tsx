@@ -15,6 +15,15 @@ import { useHostId } from '@/shared/providers/HostIdProvider';
 
 const REFRESH_MS = 5 * 60 * 1000;
 
+/** Agents whose host can read the account's usage limits. */
+export function agentReportsUsage(agent: BaseCodingAgent | null | undefined) {
+  return (
+    agent === BaseCodingAgent.CLAUDE_CODE ||
+    agent === BaseCodingAgent.CODEX ||
+    agent === BaseCodingAgent.ANTIGRAVITY
+  );
+}
+
 export function ChatUsageIndicator({
   agent,
   hostId: hostIdOverride,
@@ -25,8 +34,7 @@ export function ChatUsageIndicator({
   tokenUsageInfo?: ContextUsageInfo | null;
 }) {
   const { t } = useTranslation('common');
-  const supportsUsage =
-    agent === BaseCodingAgent.CLAUDE_CODE || agent === BaseCodingAgent.CODEX;
+  const supportsUsage = agentReportsUsage(agent);
   const contextHostId = useHostId();
   const hostId = hostIdOverride === undefined ? contextHostId : hostIdOverride;
   const { data, isPending, isError } = useQuery({

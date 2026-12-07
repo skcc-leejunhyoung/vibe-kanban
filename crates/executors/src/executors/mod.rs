@@ -760,7 +760,7 @@ else:
     /// tool and records which option the client chose.
     const ACP_AGENT: &str = r#"
 import json, sys
-state = {"args": sys.argv[2:], "set_model": None, "config_option": None, "permission": None}
+state = {"args": sys.argv[2:], "set_model": None, "config_option": None, "mode": None, "permission": None}
 def save(): json.dump(state, open(sys.argv[1], "w"))
 def send(m): sys.stdout.write(json.dumps({"jsonrpc": "2.0", **m}) + "\n"); sys.stdout.flush()
 for line in sys.stdin:
@@ -768,7 +768,10 @@ for line in sys.stdin:
     if method == "initialize":
         send({"id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
     elif method == "session/new":
-        send({"id": rid, "result": {"sessionId": "one-shot"}})
+        send({"id": rid, "result": {"sessionId": "one-shot", "modes": {"currentModeId": "auto",
+              "availableModes": [{"id": "default", "name": "Default"}, {"id": "auto", "name": "Auto"}]}}})
+    elif method == "session/set_mode":
+        state["mode"] = p["modeId"]; save(); send({"id": rid, "result": {}})
     elif method == "session/set_model":
         state["set_model"] = p["modelId"]; save(); send({"id": rid, "result": {}})
     elif method == "session/set_config_option":
@@ -865,6 +868,9 @@ for line in sys.stdin:
         .await;
         assert!(message.is_some());
         assert_eq!(log["config_option"], json!(["model", "g1"]));
+        // Default mode whatever agy's own `agentMode`, so every tool request
+        // reaches the refusal.
+        assert_eq!(log["mode"], "default");
         assert_eq!(
             log["permission"],
             json!({"outcome": "selected", "optionId": "no"})

@@ -40,6 +40,7 @@ use crate::{
     logs::utils::patch,
     model_selector::{AgentInfo, ModelInfo, PermissionPolicy, ReasoningOption},
     profile::ExecutorConfig,
+    usage::AgentUsageWindow,
 };
 
 const INSTALL: &str = "Install the Antigravity CLI on the execution host (on macOS: brew install --cask antigravity-cli), then run agy once and sign in.";
@@ -121,7 +122,11 @@ impl Antigravity {
         if let Some(model) = &self.model {
             harness = harness.with_model(model);
         }
-        if let Some(reasoning) = &self.reasoning {
+        if let Some(reasoning) = self
+            .reasoning
+            .clone()
+            .or_else(|| self.default_thought_level())
+        {
             harness = harness.with_reasoning(reasoning);
         }
         // Every policy names its mode, so `agentMode` in the user's agy settings
@@ -163,6 +168,9 @@ impl Antigravity {
     /// Starts `agy acp`, opens a session and reads what it offers: models
     /// with each one's thought levels, modes and commands.
     async fn discover(&self, cwd: PathBuf) -> Result<Discovered, ExecutorError> {
+        // Discoveries share the remembered session, so one runs at a time.
+        static DISCOVERY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _running = DISCOVERY.lock().await;
         let env = ExecutionEnv::new(Default::default(), false, String::new());
         let (program, args) = self.checked_command().await?.into_resolved().await?;
         let mut command = tokio::process::Command::new(program);
@@ -294,9 +302,15 @@ impl Antigravity {
                     Ok::<_, ExecutorError>(discovered)
                 })
                 .await;
+                // Closing its input lets agy finish writing and exit.
                 driver.abort();
                 let _ = driver.await;
-                let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
+                if tokio::time::timeout(Duration::from_secs(3), child.wait())
+                    .await
+                    .is_err()
+                {
+                    let _ = child.kill().await;
+                }
                 result.map_err(|_| {
                     utils::agent_error(
                         "Antigravity model discovery timed out. Check the agy installation and sign-in.",
@@ -333,7 +347,16 @@ fn remember_session(id: &proto::SessionId, default_model: Option<&str>) {
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(file, format!("{}\n{}\n", id.0, default_model.unwrap_or("")));
+    // Written whole, so a concurrent reader never sees an empty file.
+    let staged = file.with_extension("tmp");
+    if std::fs::write(
+        &staged,
+        format!("{}\n{}\n", id.0, default_model.unwrap_or("")),
+    )
+    .is_ok()
+    {
+        let _ = std::fs::rename(staged, file);
+    }
 }
 
 /// What a session offered.
@@ -428,6 +451,31 @@ fn thought_levels(selectors: &SessionSelectors) -> Vec<ReasoningOption> {
         .collect()
 }
 
+/// `agy usage` lines: model group, window, remaining percent and reset time,
+/// separated by tabs. A reset at the Unix epoch means the window is unused.
+fn parse_usage(output: &str) -> Vec<AgentUsageWindow> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t').map(str::trim);
+            let (group, window, remaining) = (fields.next()?, fields.next()?, fields.next()?);
+            let remaining: f64 = remaining.strip_suffix('%')?.trim().parse().ok()?;
+            let resets_at = fields
+                .next()
+                .and_then(|reset| chrono::DateTime::parse_from_rfc3339(reset).ok())
+                .map(|reset| reset.with_timezone(&chrono::Utc))
+                .filter(|reset| reset.timestamp() > 0);
+            let window = window.strip_suffix(" Remaining").unwrap_or(window);
+            Some(AgentUsageWindow {
+                label: format!("{group} · {window}"),
+                used_percent: (100.0 - remaining).clamp(0.0, 100.0),
+                reset_description: None,
+                resets_at,
+            })
+        })
+        .collect()
+}
+
 /// Custom agents as `agy agents` lists them: a name, then its description
 /// (`  %-15s %s`), under an optional heading that ends with a colon.
 fn parse_agents(output: &str) -> Vec<AgentInfo> {
@@ -454,6 +502,10 @@ fn parse_agents(output: &str) -> Vec<AgentInfo> {
 impl StandardCodingAgentExecutor for Antigravity {
     fn apply_overrides(&mut self, config: &ExecutorConfig) {
         if let Some(model) = &config.model_id {
+            // A thought level belongs to the model it was chosen for.
+            if self.model.as_ref() != Some(model) {
+                self.reasoning = None;
+            }
             self.model = Some(model.clone());
         }
         if let Some(reasoning) = &config.reasoning_id {
@@ -488,6 +540,9 @@ impl StandardCodingAgentExecutor for Antigravity {
             agent: AGENT,
             model: self.model.clone(),
             reasoning: self.reasoning.clone(),
+            // Not the user's `agentMode`: default mode asks before edits and
+            // commands, and the one-shot refuses every request.
+            mode: Some(DEFAULT_MODE.into()),
         };
         acp::oneshot::generate_text(command, current_dir, env, &self.cmd, model, instructions)
             .await
@@ -533,11 +588,12 @@ impl StandardCodingAgentExecutor for Antigravity {
         config.model_id = self.model.clone();
         config.reasoning_id = self.reasoning.clone();
         config.agent_id = self.agent.clone();
-        config.permission_policy = Some(match (self.plan, self.auto_approve, self.dont_ask) {
+        // Without an approval service (dont_ask) every request is approved.
+        config.permission_policy = Some(match (self.plan, self.dont_ask, self.auto_approve) {
             (true, _, _) => PermissionPolicy::Plan,
-            (false, true, true) => PermissionPolicy::DontAsk,
-            (false, true, false) => PermissionPolicy::Auto,
-            (false, false, _) => PermissionPolicy::Supervised,
+            (false, true, _) => PermissionPolicy::DontAsk,
+            (false, false, true) => PermissionPolicy::Auto,
+            (false, false, false) => PermissionPolicy::Supervised,
         });
         config
     }
@@ -547,48 +603,135 @@ impl StandardCodingAgentExecutor for Antigravity {
         workdir: Option<&Path>,
         repo_path: Option<&Path>,
     ) -> Result<futures::stream::BoxStream<'static, json_patch::Patch>, ExecutorError> {
+        use crate::executors::utils::{ProbeSlot, acquire_discovery_probe, executor_options_cache};
         let cwd = utils::discovery_dir(workdir, repo_path);
+        let key = self.discovery_key(&cwd);
         let agent = self.clone();
         Ok(Box::pin(futures::stream::once(async move {
-            let mut options = ExecutorDiscoveredOptions::default();
-            options.model_selector.permissions = vec![
-                PermissionPolicy::Supervised,
-                PermissionPolicy::Auto,
-                PermissionPolicy::DontAsk,
-            ];
-            match agent.discover(cwd.clone()).await {
-                Ok(discovered) => {
-                    if discovered.plan {
-                        options
-                            .model_selector
-                            .permissions
-                            .push(PermissionPolicy::Plan);
-                    }
-                    options.slash_commands = super::pi::slash_commands(discovered.commands);
-                    options.model_selector.default_model = discovered.default_model;
-                    options.model_selector.models = discovered.models;
+            let probe = match acquire_discovery_probe(&key).await {
+                ProbeSlot::Cached(cached) => {
+                    return patch::executor_discovered_options(cached.as_ref().clone());
                 }
-                Err(err) => options.error = Some(err.to_string()),
+                ProbeSlot::Probe(probe) => probe,
+            };
+            let options = agent.discovered_options(cwd).await;
+            if options.error.is_none() {
+                executor_options_cache().put(key, options.clone());
             }
-            if let Ok(parts) = agent.checked_command().await
-                && let Ok((program, _)) = parts.into_resolved().await
-            {
-                let mut command = tokio::process::Command::new(program);
-                command.arg("agents").current_dir(&cwd);
-                ExecutionEnv::new(Default::default(), false, String::new())
-                    .with_profile(&agent.cmd)
-                    .apply_to_command(&mut command);
-                if let Ok(Ok(output)) = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    utils::run_for_text(command, "", "agy agents"),
-                )
-                .await
-                {
-                    options.model_selector.agents = parse_agents(&output);
-                }
-            }
+            drop(probe);
             patch::executor_discovered_options(options)
         })))
+    }
+}
+
+impl Antigravity {
+    /// The account's quota windows, as `agy usage` reports them.
+    pub async fn read_account_usage(&self) -> Result<Vec<AgentUsageWindow>, ExecutorError> {
+        let (program, _) = self.checked_command().await?.into_resolved().await?;
+        let mut command = tokio::process::Command::new(program);
+        command
+            .arg("usage")
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        ExecutionEnv::new(Default::default(), false, String::new())
+            .with_profile(&self.cmd)
+            .apply_to_command(&mut command);
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .map_err(|_| utils::agent_error("agy usage timed out."))?
+            .map_err(ExecutorError::Io)?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if text.to_ascii_lowercase().contains("sign in") {
+            return Err(ExecutorError::AuthRequired(LOGIN.into()));
+        }
+        if !output.status.success() {
+            return Err(utils::agent_error(format!(
+                "agy usage failed ({}).",
+                output.status
+            )));
+        }
+        Ok(parse_usage(&text))
+    }
+
+    /// Commands include the directory's project skills, so the catalog is
+    /// cached per directory and command line.
+    fn discovery_key(&self, cwd: &Path) -> crate::executor_discovery::ExecutorConfigCacheKey {
+        crate::executor_discovery::ExecutorConfigCacheKey::new(
+            Some(&cwd.to_path_buf()),
+            format!(
+                "{}|{}",
+                serde_json::to_string(&self.cmd).unwrap_or_default(),
+                self.agent.as_deref().unwrap_or_default()
+            ),
+            BaseCodingAgent::Antigravity,
+        )
+    }
+
+    /// The thought level discovery found as the model's default. A forked
+    /// session keeps its parent's level, so "Default" is sent explicitly.
+    /// ponytail: before the first discovery it is unknown and the parent's
+    /// level stays.
+    fn default_thought_level(&self) -> Option<String> {
+        let key = self.discovery_key(&utils::discovery_dir(None, None));
+        let options = utils::executor_options_cache().get_stale(&key)?;
+        let selector = &options.model_selector;
+        let model = self.model.as_ref().or(selector.default_model.as_ref())?;
+        selector
+            .models
+            .iter()
+            .find(|candidate| &candidate.id == model)?
+            .reasoning_options
+            .iter()
+            .find(|level| level.is_default)
+            .map(|level| level.id.clone())
+    }
+
+    /// The selector catalog for `cwd`, with any discovery error in `error`.
+    async fn discovered_options(&self, cwd: PathBuf) -> ExecutorDiscoveredOptions {
+        let mut options = ExecutorDiscoveredOptions::default();
+        options.model_selector.permissions = vec![
+            PermissionPolicy::Supervised,
+            PermissionPolicy::Auto,
+            PermissionPolicy::DontAsk,
+        ];
+        match self.discover(cwd.clone()).await {
+            Ok(discovered) => {
+                if discovered.plan {
+                    options
+                        .model_selector
+                        .permissions
+                        .push(PermissionPolicy::Plan);
+                }
+                options.slash_commands = super::pi::slash_commands(discovered.commands);
+                options.model_selector.default_model = discovered.default_model;
+                options.model_selector.models = discovered.models;
+            }
+            Err(err) => options.error = Some(err.to_string()),
+        }
+        if let Ok(parts) = self.checked_command().await
+            && let Ok((program, _)) = parts.into_resolved().await
+        {
+            let mut command = tokio::process::Command::new(program);
+            command.arg("agents").current_dir(&cwd);
+            ExecutionEnv::new(Default::default(), false, String::new())
+                .with_profile(&self.cmd)
+                .apply_to_command(&mut command);
+            if let Ok(Ok(output)) = tokio::time::timeout(
+                Duration::from_secs(10),
+                utils::run_for_text(command, "", "agy agents"),
+            )
+            .await
+            {
+                options.model_selector.agents = parse_agents(&output);
+            }
+        }
+        options
     }
 }
 
@@ -672,6 +815,85 @@ mod tests {
             );
             assert_eq!(agy.get_preset_options().permission_policy, Some(policy));
         }
+        // A raw profile that drops the approval service approves everything.
+        let raw: Antigravity =
+            serde_json::from_value(serde_json::json!({"dont_ask": true})).unwrap();
+        assert_eq!(
+            raw.get_preset_options().permission_policy,
+            Some(PermissionPolicy::DontAsk)
+        );
+    }
+
+    /// A thought level saved for one model is not sent with another, which
+    /// may have none.
+    #[test]
+    fn a_new_model_drops_the_previous_thought_level() {
+        let mut agy: Antigravity = serde_json::from_value(
+            serde_json::json!({"model": "gemini-4-carbon", "reasoning": "high"}),
+        )
+        .unwrap();
+        let mut config = ExecutorConfig::new(BaseCodingAgent::Antigravity);
+        config.model_id = Some("gemini-4-carbon".into());
+        agy.apply_overrides(&config);
+        assert_eq!(agy.reasoning.as_deref(), Some("high"));
+        config.model_id = Some("gemini-pro-orchestrator".into());
+        agy.apply_overrides(&config);
+        assert_eq!(agy.reasoning, None);
+        config.reasoning_id = Some("low".into());
+        agy.apply_overrides(&config);
+        assert_eq!(agy.reasoning.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn default_reasoning_is_the_discovered_default_of_the_model() {
+        let mut options = ExecutorDiscoveredOptions::default();
+        options.model_selector.default_model = Some("m-default".into());
+        let level = |id: &str, is_default| ReasoningOption {
+            id: id.into(),
+            label: id.into(),
+            is_default,
+        };
+        let model = |id: &str, levels| ModelInfo {
+            id: id.into(),
+            name: id.into(),
+            provider_id: None,
+            reasoning_options: levels,
+            service_tiers: Vec::new(),
+        };
+        options.model_selector.models = vec![
+            model("m-default", vec![level("low", false), level("high", true)]),
+            model("m-other", vec![level("low", true), level("high", false)]),
+        ];
+        // A command line no other test uses keeps this cache entry its own.
+        let mut agy: Antigravity = serde_json::from_value(
+            serde_json::json!({"additional_params": ["--default-level-test"]}),
+        )
+        .unwrap();
+        utils::executor_options_cache().put(
+            agy.discovery_key(&utils::discovery_dir(None, None)),
+            options,
+        );
+        assert_eq!(agy.default_thought_level().as_deref(), Some("high"));
+        agy.model = Some("m-other".into());
+        assert_eq!(agy.default_thought_level().as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn reads_quota_windows_from_agy_usage() {
+        let windows = parse_usage(
+            "Gemini Models\tWeekly Limit Remaining\t98%\t2026-12-14T04:47:43Z\n\
+             Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n\
+             not a usage line\n",
+        );
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].label, "Gemini Models · Weekly Limit");
+        assert_eq!(windows[0].used_percent, 2.0);
+        assert_eq!(
+            windows[0].resets_at.map(|reset| reset.to_rfc3339()),
+            Some("2026-12-14T04:47:43+00:00".into())
+        );
+        assert_eq!(windows[1].used_percent, 0.0);
+        assert_eq!(windows[1].resets_at, None);
     }
 
     #[test]

@@ -321,6 +321,22 @@ describe('composer slash command settings', () => {
     ).toBeNull();
   });
 
+  it('applies Antigravity settings in Vibe and leaves its own /plan to agy', () => {
+    const agy = { executor: BaseCodingAgent.ANTIGRAVITY };
+    expect(
+      composerSlashCommandOverrides('/model gemini-4-carbon', agy)
+    ).toEqual({ model_id: 'gemini-4-carbon', reasoning_id: null });
+    expect(composerSlashCommandOverrides('/effort xhigh', agy)).toEqual({
+      reasoning_id: 'xhigh',
+    });
+    expect(composerSlashCommandOverrides('/permissions auto', agy)).toEqual({
+      permission_policy: PermissionPolicy.AUTO,
+    });
+    expect(composerSlashCommandOverrides('/plan', agy)).toBeNull();
+    expect(composerSlashCommandOverrides('/plan inspect it', agy)).toBeNull();
+    expect(() => composerSlashCommandOverrides('/effort auto', agy)).toThrow();
+  });
+
   it('rejects invalid settings before dispatch', () => {
     for (const prompt of [
       '/model a b',

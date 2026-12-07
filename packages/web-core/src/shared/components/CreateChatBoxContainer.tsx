@@ -14,7 +14,10 @@ import { useCreateMode } from '@/features/create-mode/model/useCreateMode';
 import { validateBranchName } from '@/features/create-mode/model/workingBranch';
 import { targetBranchModeCreates } from '@/features/create-mode/model/targetBranch';
 import { AgentIcon } from '@/shared/components/AgentIcon';
-import { ChatUsageIndicator } from '@/shared/components/ChatUsageIndicator';
+import {
+  ChatUsageIndicator,
+  agentReportsUsage,
+} from '@/shared/components/ChatUsageIndicator';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import { useSendMessageShortcut } from '@/shared/hooks/useAppUserSystem';
 import WYSIWYGEditor from '@/shared/components/WYSIWYGEditor';
@@ -708,8 +711,7 @@ function CreateChatBoxContent({
                     />
                   )}
                   contextUsage={
-                    effectiveExecutor === BaseCodingAgent.CLAUDE_CODE ||
-                    effectiveExecutor === BaseCodingAgent.CODEX ? (
+                    agentReportsUsage(effectiveExecutor) ? (
                       <ChatUsageIndicator agent={effectiveExecutor} />
                     ) : undefined
                   }

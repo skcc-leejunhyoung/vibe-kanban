@@ -37,7 +37,8 @@ export function composerSlashCommandOverrides(
 ): Partial<ExecutorConfig> | null {
   if (
     config.executor !== BaseCodingAgent.CODEX &&
-    config.executor !== BaseCodingAgent.CLAUDE_CODE
+    config.executor !== BaseCodingAgent.CLAUDE_CODE &&
+    config.executor !== BaseCodingAgent.ANTIGRAVITY
   ) {
     return null;
   }
@@ -48,6 +49,10 @@ export function composerSlashCommandOverrides(
   if (!match) return null;
   const command = match[1].toLowerCase();
   const argument = (match[2] ?? '').trim();
+  // Antigravity runs its own /plan from the prompt.
+  if (command === 'plan' && config.executor === BaseCodingAgent.ANTIGRAVITY) {
+    return null;
+  }
   if (command === 'config' || command === 'settings') {
     if (!argument || argument === '--help') return null;
     const overrides: Partial<ExecutorConfig> = {};
@@ -196,7 +201,9 @@ export function composerSlashCommandOverrides(
     const levels =
       config.executor === BaseCodingAgent.CODEX
         ? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-        : ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'];
+        : config.executor === BaseCodingAgent.ANTIGRAVITY
+          ? ['low', 'medium', 'high', 'xhigh', 'max']
+          : ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'];
     if (!levels.includes(argument)) {
       throw new Error(`Usage: /${command} ${levels.join('|')}`);
     }
