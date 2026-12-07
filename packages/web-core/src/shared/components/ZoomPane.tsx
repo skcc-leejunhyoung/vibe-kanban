@@ -181,23 +181,30 @@ export function ZoomPane({
         lastTap = event.timeStamp;
       }
     };
+    // Safari reports a trackpad pinch as GestureEvents (scale is cumulative);
+    // Safari 18+ also sends ctrl+wheel for the same pinch, so the gesture owns
+    // the zoom while it lasts. A touch pinch fires GestureEvents too, but the
+    // pointer handlers already own that one.
+    let gestureScale = 1;
+    let gesturing = false;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
+      if (gesturing && event.ctrlKey) return;
       const [px, py] = local(event.clientX, event.clientY);
       render(wheelView(view, event, px, py));
     };
-    // Safari reports a trackpad pinch as GestureEvents (scale is cumulative),
-    // not ctrl+wheel. A touch pinch fires them too, but the pointer handlers
-    // already own that one.
-    let gestureScale = 1;
     const onGesture = (event: Event) => {
       event.preventDefault();
+      gesturing = event.type !== 'gestureend';
       const gesture = event as GestureEvent;
       if (event.type === 'gesturestart') gestureScale = 1;
       const k = gesture.scale / gestureScale;
       gestureScale = gesture.scale;
       if (pointers.size > 0 || !Number.isFinite(k) || k <= 0) return;
-      const [px, py] = local(gesture.clientX, gesture.clientY);
+      // Fall back to the center if this engine omits the pointer position.
+      const [px, py] = Number.isFinite(gesture.clientX)
+        ? local(gesture.clientX, gesture.clientY)
+        : [viewport.clientWidth / 2, viewport.clientHeight / 2];
       render(zoomAbout(view, k, px, py));
     };
 
@@ -214,6 +221,7 @@ export function ZoomPane({
     viewport.addEventListener('wheel', onWheel, { passive: false });
     viewport.addEventListener('gesturestart', onGesture);
     viewport.addEventListener('gesturechange', onGesture);
+    viewport.addEventListener('gestureend', onGesture);
     return () => {
       observer.disconnect();
       viewport.removeEventListener('pointerdown', onDown);
@@ -223,6 +231,7 @@ export function ZoomPane({
       viewport.removeEventListener('wheel', onWheel);
       viewport.removeEventListener('gesturestart', onGesture);
       viewport.removeEventListener('gesturechange', onGesture);
+      viewport.removeEventListener('gestureend', onGesture);
     };
   }, []);
 

@@ -441,8 +441,9 @@ function ArtifactViewer({
   // WebKit stops an embedded PDF at page one, so those engines get the canvas
   // renderer instead of the browser's own viewer.
   const embedDocument = isDocument && canEmbedPdf();
+  const isSvg = artifact.mime === 'image/svg+xml';
   const blobUrl = useObjectUrl(
-    embedDocument || kind === 'video' ? query.data?.blob : undefined
+    embedDocument || kind === 'video' || isSvg ? query.data?.blob : undefined
   );
   const warnings = [
     ...(query.data?.warnings ?? []),
@@ -474,8 +475,22 @@ function ArtifactViewer({
           {text || t('artifacts.binary')}
         </pre>
       );
-    if (preview) {
-      const frame = (
+    // An SVG is a picture: as an image it fits the viewer (with or without a
+    // viewBox) and pinches and pans like one. Image SVGs run no scripts and
+    // load nothing external; the preview build above still validates it.
+    if (preview && isSvg)
+      return blobUrl ? (
+        <ZoomPane fill>
+          <img
+            src={blobUrl}
+            alt={artifact.name}
+            draggable={false}
+            className="h-full w-full bg-white object-contain"
+          />
+        </ZoomPane>
+      ) : null;
+    if (preview)
+      return (
         <iframe
           ref={frameRef}
           className="h-full w-full border-0"
@@ -485,16 +500,6 @@ function ArtifactViewer({
           srcDoc={preview.srcDoc}
         />
       );
-      // An SVG is a picture: pinch/scroll zoom and pan it like an image. HTML
-      // stays interactive and scrolls natively.
-      return artifact.mime === 'image/svg+xml' ? (
-        <ZoomPane fill className="[&_iframe]:pointer-events-none">
-          {frame}
-        </ZoomPane>
-      ) : (
-        frame
-      );
-    }
     if (isDocument) {
       if (!embedDocument)
         return <PdfPages blob={query.data.blob} title={artifact.name} />;
