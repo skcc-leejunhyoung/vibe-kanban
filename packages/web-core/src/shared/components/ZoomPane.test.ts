@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampView, zoomAbout } from './ZoomPane';
+import { clampView, wheelView, zoomAbout } from './ZoomPane';
 
 describe('ZoomPane geometry', () => {
   it('keeps the anchor point fixed while scaling and clamps the scale', () => {
@@ -30,5 +30,31 @@ describe('ZoomPane geometry', () => {
       x: 0,
       y: -200,
     });
+  });
+
+  it('pans on two-finger scroll and zooms only on a pinch', () => {
+    const view = { s: 2, x: -100, y: -100 };
+    const scroll = { deltaX: 10, deltaY: 20, deltaMode: 0, ctrlKey: false };
+    expect(wheelView(view, scroll, 50, 50)).toEqual({ s: 2, x: -110, y: -120 });
+    expect(wheelView(view, { ...scroll, deltaMode: 1 }, 50, 50)).toEqual({
+      s: 2,
+      x: -260,
+      y: -420,
+    });
+    const pinch = wheelView(
+      { s: 1, x: 0, y: 0 },
+      { deltaX: 0, deltaY: -10, deltaMode: 0, ctrlKey: true },
+      50,
+      50
+    );
+    expect(pinch.s).toBeCloseTo(Math.exp(0.1));
+    // A mouse ctrl+wheel notch is capped instead of jumping 2.7x.
+    const notch = wheelView(
+      { s: 1, x: 0, y: 0 },
+      { deltaX: 0, deltaY: -100, deltaMode: 0, ctrlKey: true },
+      0,
+      0
+    );
+    expect(notch.s).toBeCloseTo(Math.exp(0.5));
   });
 });

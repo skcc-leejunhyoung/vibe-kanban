@@ -41,17 +41,46 @@ export function clampView(
   };
 }
 
+/**
+ * Trackpad convention: a pinch arrives as ctrl+wheel and zooms about the
+ * pointer; two-finger scrolling (or a mouse wheel) pans.
+ */
+export function wheelView(
+  view: ZoomView,
+  event: Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'ctrlKey'>,
+  px: number,
+  py: number
+): ZoomView {
+  if (event.ctrlKey) {
+    // A mouse ctrl+wheel notch reports ~100px; cap it near 1.6x per notch.
+    const delta = Math.max(-50, Math.min(50, event.deltaY));
+    return zoomAbout(view, Math.exp(-delta * 0.01), px, py);
+  }
+  // Firefox may report lines instead of pixels.
+  const unit = event.deltaMode === 1 ? 16 : 1;
+  return {
+    ...view,
+    x: view.x - event.deltaX * unit,
+    y: view.y - event.deltaY * unit,
+  };
+}
+
+type GestureEvent = Event & { scale: number; clientX: number; clientY: number };
+
 // Pinch, drag, wheel and double-tap zoom for a single child. Pointer events
 // plus touch-action:none work under the app-level pinch block (installAppZoom)
 // and never zoom the page itself. Only a transform changes, so the browser
-// re-rasters the child (image or iframe) at the final scale.
-// ponytail: no inertia or rubber-banding; add if the viewer feels stiff.
+// re-rasters the child (image or iframe) at the final scale. `fill` sizes the
+// child to the viewport at 1x (frames have no intrinsic size).
+// ponytail: no rubber-banding; trackpad scrolling brings its own momentum.
 export function ZoomPane({
   children,
   className,
+  fill = false,
 }: {
   children: ReactNode;
   className?: string;
+  fill?: boolean;
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -155,14 +184,21 @@ export function ZoomPane({
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const [px, py] = local(event.clientX, event.clientY);
-      render(
-        zoomAbout(
-          view,
-          Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.002)),
-          px,
-          py
-        )
-      );
+      render(wheelView(view, event, px, py));
+    };
+    // Safari reports a trackpad pinch as GestureEvents (scale is cumulative),
+    // not ctrl+wheel. A touch pinch fires them too, but the pointer handlers
+    // already own that one.
+    let gestureScale = 1;
+    const onGesture = (event: Event) => {
+      event.preventDefault();
+      const gesture = event as GestureEvent;
+      if (event.type === 'gesturestart') gestureScale = 1;
+      const k = gesture.scale / gestureScale;
+      gestureScale = gesture.scale;
+      if (pointers.size > 0 || !Number.isFinite(k) || k <= 0) return;
+      const [px, py] = local(gesture.clientX, gesture.clientY);
+      render(zoomAbout(view, k, px, py));
     };
 
     // Re-fit when the child gets its size (image decode, diagram height) or
@@ -176,6 +212,8 @@ export function ZoomPane({
     viewport.addEventListener('pointercancel', onUp);
     // React registers wheel as passive; preventDefault needs a native listener.
     viewport.addEventListener('wheel', onWheel, { passive: false });
+    viewport.addEventListener('gesturestart', onGesture);
+    viewport.addEventListener('gesturechange', onGesture);
     return () => {
       observer.disconnect();
       viewport.removeEventListener('pointerdown', onDown);
@@ -183,6 +221,8 @@ export function ZoomPane({
       viewport.removeEventListener('pointerup', onUp);
       viewport.removeEventListener('pointercancel', onUp);
       viewport.removeEventListener('wheel', onWheel);
+      viewport.removeEventListener('gesturestart', onGesture);
+      viewport.removeEventListener('gesturechange', onGesture);
     };
   }, []);
 
@@ -194,7 +234,13 @@ export function ZoomPane({
         className
       )}
     >
-      <div ref={contentRef} className="absolute left-0 top-0 origin-top-left">
+      <div
+        ref={contentRef}
+        className={cn(
+          'absolute left-0 top-0 origin-top-left',
+          fill && 'h-full w-full'
+        )}
+      >
         {children}
       </div>
     </div>

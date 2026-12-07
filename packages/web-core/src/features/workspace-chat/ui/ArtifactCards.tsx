@@ -34,6 +34,7 @@ import { workspaceSessionKeys } from '@/shared/hooks/workspaceSessionKeys';
 import { MarkdownPreview } from '@/shared/components/MarkdownPreview';
 import { MermaidDiagram } from '@/shared/components/MermaidDiagram';
 import { PdfPages } from '@/shared/components/PdfPages';
+import { ZoomPane } from '@/shared/components/ZoomPane';
 import { ImagePreviewDialog } from '@/shared/dialogs/wysiwyg/ImagePreviewDialog';
 import { getResolvedTheme, useTheme } from '@/shared/hooks/useTheme';
 import { useUiPreferencesStore } from '@/shared/stores/useUiPreferencesStore';
@@ -473,8 +474,8 @@ function ArtifactViewer({
           {text || t('artifacts.binary')}
         </pre>
       );
-    if (preview)
-      return (
+    if (preview) {
+      const frame = (
         <iframe
           ref={frameRef}
           className="h-full w-full border-0"
@@ -484,6 +485,16 @@ function ArtifactViewer({
           srcDoc={preview.srcDoc}
         />
       );
+      // An SVG is a picture: pinch/scroll zoom and pan it like an image. HTML
+      // stays interactive and scrolls natively.
+      return artifact.mime === 'image/svg+xml' ? (
+        <ZoomPane fill className="[&_iframe]:pointer-events-none">
+          {frame}
+        </ZoomPane>
+      ) : (
+        frame
+      );
+    }
     if (isDocument) {
       if (!embedDocument)
         return <PdfPages blob={query.data.blob} title={artifact.name} />;
@@ -553,7 +564,7 @@ function ArtifactViewer({
           {error}
         </p>
       ))}
-      <div className="min-h-0 flex-1">{renderContent()}</div>
+      <div className="relative min-h-0 flex-1">{renderContent()}</div>
       <div className="flex shrink-0 items-center justify-between gap-4 bg-black/60 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 text-xs">
         <p className="truncate text-white/70">{metadata}</p>
         <div className="flex shrink-0 items-center gap-4">
