@@ -91,13 +91,18 @@ function installArtifactAutoHeight() {
 // this it zooms the whole app. Safari 18+ sends ctrl+wheel alongside its
 // GestureEvents, so a gesture owns the zoom while it lasts. Chrome may hand a
 // pinch over this out-of-process frame to the app instead, which forwards it
-// as a `vibe:artifact:zoom` message. Documents that zoom themselves (maps,
-// charts) cancel the event first and keep it.
+// as a `vibe:artifact:zoom` message, replayed here as a wheel event. Content
+// that zooms itself (maps, charts) cancels the event first and keeps it.
 // ponytail: one reflow per step, so a ~5k-row table pinches at ~10fps;
 // preview with a transform and commit on gesture end if that matters.
 function installArtifactPinchZoom() {
+  // Captured now: an artifact's own top-level `const parent` would shadow it.
+  const shell = parent;
   let zoom = 1;
   let gesture = 0;
+  // Set when content cancels a pinch's ctrl+wheel, so Safari's GestureEvents
+  // for the same pinch leave the document alone too.
+  let contentOwns = false;
   const pinch = (deltaY: number, x: number, y: number) => {
     const next = Math.min(
       5,
@@ -122,16 +127,33 @@ function installArtifactPinchZoom() {
   addEventListener(
     'wheel',
     (event) => {
-      if (!event.ctrlKey || event.defaultPrevented) return;
+      if (!event.ctrlKey) return;
+      if (event.defaultPrevented) {
+        contentOwns = true;
+        return;
+      }
       event.preventDefault();
       if (!gesture) pinch(event.deltaY, event.clientX, event.clientY);
     },
     { passive: false }
   );
+  // Replay a forwarded pinch where it happened, so content that zooms itself
+  // gets it first and the listener above zooms the document otherwise.
   addEventListener('message', (event) => {
     const data = event.data;
-    if (event.source !== parent || data?.type !== 'vibe:artifact:zoom') return;
-    pinch(data.deltaY, data.x, data.y);
+    if (event.source !== shell || data?.type !== 'vibe:artifact:zoom') return;
+    (
+      document.elementFromPoint(data.x, data.y) ?? document.documentElement
+    ).dispatchEvent(
+      new WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        ctrlKey: true,
+        deltaY: data.deltaY,
+        clientX: data.x,
+        clientY: data.y,
+      })
+    );
   });
   const onGesture = (event: Event) => {
     if (event.defaultPrevented) return;
@@ -142,13 +164,16 @@ function installArtifactPinchZoom() {
       clientY: number;
     };
     if (event.type === 'gesturestart') gesture = 1;
-    else if (event.type === 'gestureend') gesture = 0;
-    else if (gesture && scale > 0) {
-      zoomTo(
-        Math.min(5, Math.max(1, (zoom * scale) / gesture)),
-        clientX,
-        clientY
-      );
+    else if (event.type === 'gestureend') {
+      gesture = 0;
+      contentOwns = false;
+    } else if (gesture && scale > 0) {
+      if (!contentOwns)
+        zoomTo(
+          Math.min(5, Math.max(1, (zoom * scale) / gesture)),
+          clientX,
+          clientY
+        );
       gesture = scale;
     }
   };

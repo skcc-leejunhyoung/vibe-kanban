@@ -427,7 +427,9 @@ function ArtifactViewer({
   const canShare = typeof navigator.share === 'function';
   const frameRef = useRef<HTMLIFrameElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const [pictureFailed, setPictureFailed] = useState(false);
+  // Per URL: a stale URL that fails while switching back from Source must
+  // not hide the next one.
+  const [failedUrl, setFailedUrl] = useState<string>();
   // Chrome can deliver a pinch over the out-of-process preview frame to this
   // document (target: the iframe element) and zoom the whole app; hand it to
   // the frame, which zooms its own document.
@@ -484,7 +486,7 @@ function ArtifactViewer({
   const blobUrl = useObjectUrl(
     isSvg && svgBlob
       ? svgBlob
-      : embedDocument || kind === 'video' || isPicture
+      : embedDocument || kind === 'video' || (isPicture && mode === 'preview')
         ? query.data?.blob
         : undefined
   );
@@ -522,14 +524,14 @@ function ArtifactViewer({
     // shown as an image fits with or without a viewBox and runs no scripts;
     // its white canvas matches the HTML preview, since diagrams are often
     // transparent. A type this browser cannot draw falls through below.
-    if (isPicture && !pictureFailed)
+    if (isPicture && !(blobUrl && failedUrl === blobUrl))
       return blobUrl ? (
         <ZoomPane fill>
           <img
             src={blobUrl}
             alt={artifact.name}
             draggable={false}
-            onError={() => setPictureFailed(true)}
+            onError={() => setFailedUrl(blobUrl)}
             className={`h-full w-full ${isSvg ? 'bg-white object-contain' : 'object-scale-down'}`}
           />
         </ZoomPane>

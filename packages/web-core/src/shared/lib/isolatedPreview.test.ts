@@ -57,8 +57,23 @@ describe('artifact pinch zoom', () => {
       },
     };
     const shell = {};
-    runInNewContext(preview(false).pinch!, {
+    // A map under the pointer that zooms itself, when switched on.
+    let mapZooms = false;
+    class WheelEvent {
+      defaultPrevented = false;
+      constructor(
+        public type: string,
+        init: object
+      ) {
+        Object.assign(this, init);
+      }
+      preventDefault() {
+        this.defaultPrevented = true;
+      }
+    }
+    const context: Record<string, unknown> = {
       parent: shell,
+      WheelEvent,
       innerWidth: 800,
       innerHeight: 600,
       addEventListener: (type: string, listener: (event: object) => void) =>
@@ -68,8 +83,19 @@ describe('artifact pinch zoom', () => {
         documentElement: {
           style: { setProperty: (k: string, v: string) => (style[k] = v) },
         },
+        // The replayed event reaches the element under the pointer, then the
+        // window listener.
+        elementFromPoint: () => ({
+          dispatchEvent: (event: WheelEvent) => {
+            if (mapZooms) event.preventDefault();
+            listeners.wheel(event);
+          },
+        }),
       },
-    });
+    };
+    runInNewContext(preview(false).pinch!, context);
+    // An artifact's own top-level `const parent` must not break forwarding.
+    context.parent = {};
     const fire = (type: string, init: object) => {
       const preventDefault = vi.fn();
       listeners[type]({
@@ -118,6 +144,32 @@ describe('artifact pinch zoom', () => {
       data: { type: 'vibe:artifact:zoom', deltaY: 50, x: 400, y: 300 },
     });
     expect(zoom()).toBeCloseTo(own * Math.exp(-0.5));
+    // ...unless the content under the pointer zooms itself.
+    mapZooms = true;
+    const mapped = zoom();
+    fire('message', {
+      source: shell,
+      data: { type: 'vibe:artifact:zoom', deltaY: 50, x: 400, y: 300 },
+    });
+    expect(zoom()).toBe(mapped);
+    mapZooms = false;
+    // Safari: once content cancels the pinch's ctrl+wheel, the same pinch's
+    // GestureEvents leave the document alone; the next pinch zooms again.
+    const safari = zoom();
+    fire('gesturestart', { scale: 1, ...at });
+    fire('wheel', {
+      ctrlKey: true,
+      deltaY: -10,
+      defaultPrevented: true,
+      ...at,
+    });
+    expect(fire('gesturechange', { scale: 2, ...at })).toBe(true);
+    fire('gestureend', { scale: 2, ...at });
+    expect(zoom()).toBe(safari);
+    fire('gesturestart', { scale: 1, ...at });
+    fire('gesturechange', { scale: 0.5, ...at });
+    fire('gestureend', { scale: 0.5, ...at });
+    expect(zoom()).toBeCloseTo(Math.max(1, safari * 0.5));
     // Clamped, and a gesture without a position zooms about the center.
     fire('gesturestart', { scale: 1 });
     fire('gesturechange', { scale: 100 });

@@ -115,10 +115,7 @@ export function buildArtifactPreview(
       'base, meta[http-equiv], iframe, frame, frameset, object, embed'
     )
     .forEach((node) => node.remove());
-  if (svg)
-    doc
-      .querySelectorAll('script, foreignObject')
-      .forEach((node) => node.remove());
+  if (svg) doc.querySelectorAll('script').forEach((node) => node.remove());
   doc.querySelectorAll('*').forEach((node) => {
     if (svg)
       for (const attribute of Array.from(node.attributes))
@@ -149,13 +146,16 @@ export function buildArtifactPreview(
     node.textContent = rewriteCss(node.textContent ?? '', path);
   });
   // The resolved SVG as a standalone image, only when it inlined relative
-  // files: this copy lost foreignObject and non-image data URLs above.
-  // XMLSerializer declares the namespaces (xlink:href) an image needs.
+  // files (this copy lost non-image data URLs above); an image keeps its
+  // foreignObject labels. XMLSerializer declares the namespaces it needs.
   const root = svg && urls.size ? doc.querySelector('svg') : null;
+  const image = root ? new XMLSerializer().serializeToString(root) : undefined;
+  if (svg)
+    doc.querySelectorAll('foreignObject').forEach((node) => node.remove());
   return {
     srcDoc: isolatePreviewDocument(doc, svg, input),
     warnings: [...warnings],
-    image: root ? new XMLSerializer().serializeToString(root) : undefined,
+    image,
   };
 }
 
