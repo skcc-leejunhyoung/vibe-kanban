@@ -40,6 +40,8 @@ pub struct AcpClient {
     feedback_queue: Arc<Mutex<Vec<String>>>,
     feedback_ready: Arc<tokio::sync::Notify>,
     cancel: CancellationToken,
+    /// Ends the current prompt's pending requests; a child of `cancel`.
+    prompt_cancel: Arc<std::sync::Mutex<CancellationToken>>,
     replaying: Arc<AtomicBool>,
     /// The last usage reported while a session was being loaded or its model
     /// selected, before the turn began. It is the turn's starting gauge.
@@ -61,6 +63,7 @@ impl AcpClient {
             approvals,
             feedback_queue: Arc::new(Mutex::new(Vec::new())),
             feedback_ready: Arc::default(),
+            prompt_cancel: Arc::new(std::sync::Mutex::new(cancel.child_token())),
             cancel,
             replaying: Arc::new(AtomicBool::new(false)),
             setup_usage: Arc::default(),
@@ -125,6 +128,24 @@ impl AcpClient {
             q.push(trimmed);
             self.feedback_ready.notify_one();
         }
+    }
+
+    fn prompt_token(&self) -> CancellationToken {
+        self.prompt_cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Answers the current prompt's pending requests as cancelled, as ACP asks
+    /// of a client that cancels a prompt; later prompts wait normally.
+    pub(super) fn cancel_pending_requests(&self) {
+        let mut token = self
+            .prompt_cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        token.cancel();
+        *token = self.cancel.child_token();
     }
 
     /// Resolves once feedback is waiting. A wake-up left over from feedback
@@ -210,7 +231,7 @@ impl acp::Client for AcpClient {
         });
 
         let status = match approval_service
-            .wait_tool_approval(&approval_id, self.cancel.clone())
+            .wait_tool_approval(&approval_id, self.prompt_token())
             .await
         {
             Ok(s) => s,
@@ -408,7 +429,7 @@ impl AcpClient {
             approval_id: approval_id.clone(),
         });
         let answer = approvals
-            .wait_question_answer(&approval_id, self.cancel.clone())
+            .wait_question_answer(&approval_id, self.prompt_token())
             .await;
         let selected = match &answer {
             Ok(QuestionStatus::Answered { answers }) => match answers.as_slice() {

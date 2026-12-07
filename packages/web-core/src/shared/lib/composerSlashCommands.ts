@@ -198,12 +198,30 @@ export function composerSlashCommandOverrides(
       config.executor === BaseCodingAgent.CLAUDE_CODE
     )
       return null;
+    if (config.executor === BaseCodingAgent.ANTIGRAVITY) {
+      // Antigravity's levels differ by model; some models have none.
+      if (!models)
+        throw new Error('Wait for the model list before changing the effort.');
+      const parsed = parseModelId(
+        config.model_id ?? models.default_model,
+        models.providers.length > 0
+      );
+      const levels =
+        getSelectedModel(
+          models.models,
+          parsed.providerId,
+          parsed.modelId
+        )?.reasoning_options.map((option) => option.id) ?? [];
+      if (!levels.length)
+        throw new Error('The selected model has no effort levels.');
+      if (!levels.includes(argument))
+        throw new Error(`Usage: /${command} ${levels.join('|')}`);
+      return { reasoning_id: argument };
+    }
     const levels =
       config.executor === BaseCodingAgent.CODEX
         ? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-        : config.executor === BaseCodingAgent.ANTIGRAVITY
-          ? ['low', 'medium', 'high', 'xhigh', 'max']
-          : ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'];
+        : ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'];
     if (!levels.includes(argument)) {
       throw new Error(`Usage: /${command} ${levels.join('|')}`);
     }

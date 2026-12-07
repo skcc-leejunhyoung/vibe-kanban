@@ -253,7 +253,8 @@ async fn follow_ups_fork_so_a_rewind_drops_later_turns() {
     let ask = "If you were told a code word in this conversation, reply with exactly that word; otherwise reply with exactly NONE.";
     let rewound = turn(&agent, dir.path(), Some(&first.session), ask).await;
     assert!(rewound.succeeded, "{:?}", errors(&rewound));
-    assert!(rewound.text.contains("NONE"), "{}", rewound.text);
+    // The dropped turn's word is gone (the model may call ALPHA a code word).
+    assert!(!rewound.text.contains("ZEBRA"), "{}", rewound.text);
     let kept = turn(&agent, dir.path(), Some(&second.session), ask).await;
     assert!(kept.text.contains("ZEBRA"), "{}", kept.text);
 }

@@ -122,11 +122,9 @@ impl Antigravity {
         if let Some(model) = &self.model {
             harness = harness.with_model(model);
         }
-        if let Some(reasoning) = self
-            .reasoning
-            .clone()
-            .or_else(|| self.default_thought_level())
-        {
+        // A new agy process starts each forked session on agy's defaults, so
+        // "Default" needs nothing sent.
+        if let Some(reasoning) = &self.reasoning {
             harness = harness.with_reasoning(reasoning);
         }
         // Every policy names its mode, so `agentMode` in the user's agy settings
@@ -167,10 +165,14 @@ impl Antigravity {
 
     /// Starts `agy acp`, opens a session and reads what it offers: models
     /// with each one's thought levels, modes and commands.
-    async fn discover(&self, cwd: PathBuf) -> Result<Discovered, ExecutorError> {
-        // Discoveries share the remembered session, so one runs at a time.
-        static DISCOVERY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        let _running = DISCOVERY.lock().await;
+    /// `running` serialises discoveries, which share the remembered session;
+    /// it is held until this `agy` process is done, even if the caller stops
+    /// waiting.
+    async fn discover(
+        &self,
+        cwd: PathBuf,
+        running: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<Discovered, ExecutorError> {
         let env = ExecutionEnv::new(Default::default(), false, String::new());
         let (program, args) = self.checked_command().await?.into_resolved().await?;
         let mut command = tokio::process::Command::new(program);
@@ -186,6 +188,7 @@ impl Antigravity {
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         tokio::task::spawn_blocking(move || {
+            let _running = running;
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -608,14 +611,22 @@ impl StandardCodingAgentExecutor for Antigravity {
         let key = self.discovery_key(&cwd);
         let agent = self.clone();
         Ok(Box::pin(futures::stream::once(async move {
+            static DISCOVERY: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
+                std::sync::LazyLock::new(Default::default);
+            if let Some(cached) = executor_options_cache().get(&key) {
+                return patch::executor_discovered_options(cached.as_ref().clone());
+            }
+            // Wait for the running agy discovery before taking one of the probe
+            // slots every agent shares.
+            let running = DISCOVERY.clone().lock_owned().await;
             let probe = match acquire_discovery_probe(&key).await {
                 ProbeSlot::Cached(cached) => {
                     return patch::executor_discovered_options(cached.as_ref().clone());
                 }
                 ProbeSlot::Probe(probe) => probe,
             };
-            let options = agent.discovered_options(cwd).await;
-            if options.error.is_none() {
+            let (options, complete) = agent.discovered_options(cwd, running).await;
+            if complete {
                 executor_options_cache().put(key, options.clone());
             }
             drop(probe);
@@ -673,34 +684,20 @@ impl Antigravity {
         )
     }
 
-    /// The thought level discovery found as the model's default. A forked
-    /// session keeps its parent's level, so "Default" is sent explicitly.
-    /// ponytail: before the first discovery it is unknown and the parent's
-    /// level stays.
-    fn default_thought_level(&self) -> Option<String> {
-        let key = self.discovery_key(&utils::discovery_dir(None, None));
-        let options = utils::executor_options_cache().get_stale(&key)?;
-        let selector = &options.model_selector;
-        let model = self.model.as_ref().or(selector.default_model.as_ref())?;
-        selector
-            .models
-            .iter()
-            .find(|candidate| &candidate.id == model)?
-            .reasoning_options
-            .iter()
-            .find(|level| level.is_default)
-            .map(|level| level.id.clone())
-    }
-
-    /// The selector catalog for `cwd`, with any discovery error in `error`.
-    async fn discovered_options(&self, cwd: PathBuf) -> ExecutorDiscoveredOptions {
+    /// The selector catalog for `cwd`, with any discovery error in `error`,
+    /// and whether every part of it was read.
+    async fn discovered_options(
+        &self,
+        cwd: PathBuf,
+        running: tokio::sync::OwnedMutexGuard<()>,
+    ) -> (ExecutorDiscoveredOptions, bool) {
         let mut options = ExecutorDiscoveredOptions::default();
         options.model_selector.permissions = vec![
             PermissionPolicy::Supervised,
             PermissionPolicy::Auto,
             PermissionPolicy::DontAsk,
         ];
-        match self.discover(cwd.clone()).await {
+        match self.discover(cwd.clone(), running).await {
             Ok(discovered) => {
                 if discovered.plan {
                     options
@@ -714,6 +711,7 @@ impl Antigravity {
             }
             Err(err) => options.error = Some(err.to_string()),
         }
+        let mut agents_read = true;
         if let Ok(parts) = self.checked_command().await
             && let Ok((program, _)) = parts.into_resolved().await
         {
@@ -722,16 +720,18 @@ impl Antigravity {
             ExecutionEnv::new(Default::default(), false, String::new())
                 .with_profile(&self.cmd)
                 .apply_to_command(&mut command);
-            if let Ok(Ok(output)) = tokio::time::timeout(
+            match tokio::time::timeout(
                 Duration::from_secs(10),
                 utils::run_for_text(command, "", "agy agents"),
             )
             .await
             {
-                options.model_selector.agents = parse_agents(&output);
+                Ok(Ok(output)) => options.model_selector.agents = parse_agents(&output),
+                _ => agents_read = false,
             }
         }
-        options
+        let complete = options.error.is_none() && agents_read;
+        (options, complete)
     }
 }
 
@@ -842,40 +842,6 @@ mod tests {
         config.reasoning_id = Some("low".into());
         agy.apply_overrides(&config);
         assert_eq!(agy.reasoning.as_deref(), Some("low"));
-    }
-
-    #[test]
-    fn default_reasoning_is_the_discovered_default_of_the_model() {
-        let mut options = ExecutorDiscoveredOptions::default();
-        options.model_selector.default_model = Some("m-default".into());
-        let level = |id: &str, is_default| ReasoningOption {
-            id: id.into(),
-            label: id.into(),
-            is_default,
-        };
-        let model = |id: &str, levels| ModelInfo {
-            id: id.into(),
-            name: id.into(),
-            provider_id: None,
-            reasoning_options: levels,
-            service_tiers: Vec::new(),
-        };
-        options.model_selector.models = vec![
-            model("m-default", vec![level("low", false), level("high", true)]),
-            model("m-other", vec![level("low", true), level("high", false)]),
-        ];
-        // A command line no other test uses keeps this cache entry its own.
-        let mut agy: Antigravity = serde_json::from_value(
-            serde_json::json!({"additional_params": ["--default-level-test"]}),
-        )
-        .unwrap();
-        utils::executor_options_cache().put(
-            agy.discovery_key(&utils::discovery_dir(None, None)),
-            options,
-        );
-        assert_eq!(agy.default_thought_level().as_deref(), Some("high"));
-        agy.model = Some("m-other".into());
-        assert_eq!(agy.default_thought_level().as_deref(), Some("low"));
     }
 
     #[test]

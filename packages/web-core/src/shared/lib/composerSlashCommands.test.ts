@@ -323,18 +323,51 @@ describe('composer slash command settings', () => {
 
   it('applies Antigravity settings in Vibe and leaves its own /plan to agy', () => {
     const agy = { executor: BaseCodingAgent.ANTIGRAVITY };
+    const level = (id: string) => ({ id, label: id, is_default: false });
+    const models = {
+      providers: [],
+      models: [
+        {
+          id: 'gemini-4-carbon',
+          name: 'Gemini 4 Carbon',
+          provider_id: null,
+          reasoning_options: ['low', 'medium', 'high'].map(level),
+          service_tiers: [],
+        },
+        {
+          id: 'gemini-pro-orchestrator',
+          name: 'Orchestrator',
+          provider_id: null,
+          reasoning_options: [],
+          service_tiers: [],
+        },
+      ],
+      default_model: 'gemini-4-carbon',
+      agents: [],
+      permissions: [],
+    } as unknown as ModelSelectorConfig;
     expect(
-      composerSlashCommandOverrides('/model gemini-4-carbon', agy)
+      composerSlashCommandOverrides('/model gemini-4-carbon', agy, models)
     ).toEqual({ model_id: 'gemini-4-carbon', reasoning_id: null });
-    expect(composerSlashCommandOverrides('/effort xhigh', agy)).toEqual({
-      reasoning_id: 'xhigh',
+    expect(composerSlashCommandOverrides('/effort high', agy, models)).toEqual({
+      reasoning_id: 'high',
     });
+    // The selected model's own levels, not a fixed list.
+    expect(() =>
+      composerSlashCommandOverrides('/effort xhigh', agy, models)
+    ).toThrow('low|medium|high');
+    expect(() =>
+      composerSlashCommandOverrides(
+        '/effort low',
+        { ...agy, model_id: 'gemini-pro-orchestrator' },
+        models
+      )
+    ).toThrow('no effort levels');
     expect(composerSlashCommandOverrides('/permissions auto', agy)).toEqual({
       permission_policy: PermissionPolicy.AUTO,
     });
     expect(composerSlashCommandOverrides('/plan', agy)).toBeNull();
     expect(composerSlashCommandOverrides('/plan inspect it', agy)).toBeNull();
-    expect(() => composerSlashCommandOverrides('/effort auto', agy)).toThrow();
   });
 
   it('rejects invalid settings before dispatch', () => {

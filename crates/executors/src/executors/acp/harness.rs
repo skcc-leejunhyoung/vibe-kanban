@@ -992,6 +992,7 @@ async fn run_native_turn(
             }
             // A denial with a reason stops the prompt; the reason goes next.
             _ = client.feedback_queued() => {
+                client.cancel_pending_requests();
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                     conn.cancel(proto::CancelNotification::new(session_id.clone())).await?;
                     response.await
@@ -1369,11 +1370,11 @@ for line in sys.stdin:
         assert!(calls.iter().any(|(method, _)| method == "session/prompt"));
     }
 
-    /// Asks to run a tool on the first prompt and ends that prompt only when
-    /// cancelled; later prompts end at once.
+    /// Asks to run two tools at once on the first prompt and ends that prompt
+    /// only when cancelled; later prompts end at once.
     const DENIED_AGENT: &str = r#"
 import json, sys
-log = {"prompts": [], "calls": [], "permission": None}
+log = {"prompts": [], "calls": [], "permissions": {}}
 def save(): json.dump(log, open(sys.argv[1], "w"))
 def send(m): sys.stdout.write(json.dumps({"jsonrpc": "2.0", **m}) + "\n"); sys.stdout.flush()
 pending = None
@@ -1389,30 +1390,32 @@ for line in sys.stdin:
         log["prompts"].append(p["prompt"][0]["text"]); save()
         if len(log["prompts"]) == 1:
             pending = rid
-            send({"id": 900, "method": "session/request_permission", "params": {
-                "sessionId": "denied", "toolCall": {"toolCallId": "t1", "title": "Run npm install"},
-                "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
-                            {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+            for request, title in ((900, "Run npm install"), (901, "Run npm test")):
+                send({"id": request, "method": "session/request_permission", "params": {
+                    "sessionId": "denied", "toolCall": {"toolCallId": "t%d" % request, "title": title},
+                    "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                                {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
         else:
             send({"id": rid, "result": {"stopReason": "end_turn"}})
-    elif rid == 900 and "result" in msg:
-        log["permission"] = msg["result"]["outcome"]; save()
+    elif rid in (900, 901) and "result" in msg:
+        log["permissions"][str(rid)] = msg["result"]["outcome"]; save()
     elif method == "session/cancel" and pending is not None:
         send({"id": pending, "result": {"stopReason": "cancelled"}}); pending = None
     elif rid is not None and method:
         send({"id": rid, "result": None})
 "#;
 
-    /// Denies every tool request with a reason.
+    /// Denies the first tool request with a reason and leaves the others
+    /// waiting for the user until they are cancelled.
     struct DenyWithReason;
 
     #[async_trait::async_trait]
     impl ExecutorApprovalService for DenyWithReason {
         async fn create_tool_approval(
             &self,
-            _: &str,
+            tool: &str,
         ) -> Result<String, crate::approvals::ExecutorApprovalError> {
-            Ok("approval".into())
+            Ok(tool.into())
         }
         async fn create_question_approval(
             &self,
@@ -1423,12 +1426,16 @@ for line in sys.stdin:
         }
         async fn wait_tool_approval(
             &self,
-            _: &str,
-            _: CancellationToken,
+            tool: &str,
+            cancel: CancellationToken,
         ) -> Result<ApprovalStatus, crate::approvals::ExecutorApprovalError> {
-            Ok(ApprovalStatus::Denied {
-                reason: Some("Use pnpm instead.".into()),
-            })
+            if tool == "Run npm install" {
+                return Ok(ApprovalStatus::Denied {
+                    reason: Some("Use pnpm instead.".into()),
+                });
+            }
+            cancel.cancelled().await;
+            Err(crate::approvals::ExecutorApprovalError::Cancelled)
         }
         async fn wait_question_answer(
             &self,
@@ -1481,8 +1488,13 @@ for line in sys.stdin:
         let log: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(log).unwrap()).unwrap();
         assert_eq!(
-            log["permission"],
+            log["permissions"]["900"],
             serde_json::json!({"outcome": "selected", "optionId": "no"})
+        );
+        // The other request of the stopped prompt is answered, not left open.
+        assert_eq!(
+            log["permissions"]["901"],
+            serde_json::json!({"outcome": "cancelled"})
         );
         assert!(
             log["calls"]
