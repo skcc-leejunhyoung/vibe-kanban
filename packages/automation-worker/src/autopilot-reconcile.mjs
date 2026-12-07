@@ -348,6 +348,7 @@ export async function collectReconciliation({
   discover,
   vibe,
   host,
+  boardData,
   now = Date.now,
   terminalReviews = {},
   signal,
@@ -731,6 +732,19 @@ export async function collectReconciliation({
               : createHash('sha256').update(row).digest('hex')
           );
         }
+        // Without PR tables the note links a dashboard whose published rows
+        // carry the same row hash (sha256 of the table row the agent reads).
+        if (!boardRows.size)
+          for (const row of boardData?.(scope.boardNoteId) ?? []) {
+            if (
+              typeof row?.repo !== 'string' ||
+              !Number.isInteger(row.pr) ||
+              !/^[0-9a-f]{64}$/.test(row.sha)
+            )
+              continue;
+            const key = `${row.repo.toLowerCase()}#${row.pr}`;
+            boardRows.set(key, boardRows.has(key) ? null : row.sha);
+          }
       }
     } catch {
       // A failed readback leaves the corresponding board entry pending.
