@@ -19,6 +19,7 @@ import { openExternalUrl } from '@vibe/ui/lib/open-url';
 import { Switch } from '@vibe/ui/components/Switch';
 import { Dialog } from '@vibe/ui/components/KeyboardDialog';
 import { artifactsApi } from '@/shared/lib/api';
+import { openArtifactLink } from '@/shared/lib/isolatedPreview';
 import type { ArtifactInputBridge } from '@/shared/lib/artifactInputBridge';
 import { ArtifactInputFrame } from './ArtifactInputFrame';
 import { defineModal } from '@/shared/lib/modals';
@@ -398,7 +399,7 @@ function useArtifactActions(artifact: ArtifactReference, scope: Scope) {
 
 // Fills the fullscreen dialog: title row, notes, content, then the action bar
 // that mirrors the image viewer (metadata, source toggle, share, download).
-function ArtifactViewer({
+export function ArtifactViewer({
   artifact,
   scope,
   onClose,
@@ -431,6 +432,8 @@ function ArtifactViewer({
         typeof event.data.message === 'string'
       )
         setRuntimeError(event.data.message.slice(0, 500));
+      else if (event.data?.type === 'vibe:artifact:open')
+        openArtifactLink(event.data.url);
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
