@@ -67,11 +67,12 @@ describe('ZoomPane geometry', () => {
 describe('ZoomPane gestures', () => {
   // An 800x600 viewport filled by its content at 1x.
   function setup() {
+    const disconnect = vi.fn();
     vi.stubGlobal(
       'ResizeObserver',
       class {
         observe() {}
-        disconnect() {}
+        disconnect = disconnect;
       }
     );
     const listeners = new Map<string, (event: object) => void>();
@@ -82,7 +83,9 @@ describe('ZoomPane gestures', () => {
       setPointerCapture() {},
       addEventListener: (type: string, listener: (event: object) => void) =>
         listeners.set(type, listener),
-      removeEventListener: (type: string) => listeners.delete(type),
+      removeEventListener: (type: string, listener: unknown) => {
+        if (listeners.get(type) === listener) listeners.delete(type);
+      },
     };
     const content = {
       offsetWidth: 800,
@@ -108,7 +111,7 @@ describe('ZoomPane gestures', () => {
       expect(actual.y).toBeCloseTo(y);
       expect(actual.s).toBeCloseTo(s);
     };
-    return { listeners, detach, fire, view, expectView };
+    return { listeners, detach, fire, view, expectView, disconnect };
   }
   const at = { clientX: 400, clientY: 300 };
 
@@ -159,7 +162,7 @@ describe('ZoomPane gestures', () => {
   });
 
   it('pans on two-finger scroll and removes every listener on cleanup', () => {
-    const { fire, view, expectView, detach, listeners } = setup();
+    const { fire, view, expectView, detach, listeners, disconnect } = setup();
     fire('wheel', {
       ctrlKey: true,
       deltaX: 0,
@@ -179,5 +182,6 @@ describe('ZoomPane gestures', () => {
     expectView(zoomed.x - 30, zoomed.y - 40, zoomed.s);
     detach();
     expect(listeners.size).toBe(0);
+    expect(disconnect).toHaveBeenCalled();
   });
 });

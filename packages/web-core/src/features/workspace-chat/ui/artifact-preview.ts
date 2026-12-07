@@ -148,9 +148,10 @@ export function buildArtifactPreview(
   doc.querySelectorAll('style').forEach((node) => {
     node.textContent = rewriteCss(node.textContent ?? '', path);
   });
-  // The resolved SVG as a standalone image: dependencies are data URLs now,
-  // and XMLSerializer declares the namespaces (xlink:href) an image needs.
-  const root = svg ? doc.querySelector('svg') : null;
+  // The resolved SVG as a standalone image, only when it inlined relative
+  // files: this copy lost foreignObject and non-image data URLs above.
+  // XMLSerializer declares the namespaces (xlink:href) an image needs.
+  const root = svg && urls.size ? doc.querySelector('svg') : null;
   return {
     srcDoc: isolatePreviewDocument(doc, svg, input),
     warnings: [...warnings],

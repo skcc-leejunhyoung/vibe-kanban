@@ -56,7 +56,9 @@ describe('artifact pinch zoom', () => {
         return 2000 * zoom();
       },
     };
+    const shell = {};
     runInNewContext(preview(false).pinch!, {
+      parent: shell,
       innerWidth: 800,
       innerHeight: 600,
       addEventListener: (type: string, listener: (event: object) => void) =>
@@ -70,7 +72,12 @@ describe('artifact pinch zoom', () => {
     });
     const fire = (type: string, init: object) => {
       const preventDefault = vi.fn();
-      listeners[type]({ type, preventDefault, ...init });
+      listeners[type]({
+        type,
+        preventDefault,
+        defaultPrevented: false,
+        ...init,
+      });
       return preventDefault.mock.calls.length > 0;
     };
     const at = { clientX: 400, clientY: 300 };
@@ -89,11 +96,59 @@ describe('artifact pinch zoom', () => {
     fire('wheel', { ctrlKey: true, deltaY: -50, ...at });
     fire('gestureend', { scale: 2 });
     expect(zoom()).toBeCloseTo(before * 2);
+    // A map or chart that zooms itself keeps the pinch.
+    const own = zoom();
+    expect(
+      fire('wheel', {
+        ctrlKey: true,
+        deltaY: -50,
+        defaultPrevented: true,
+        ...at,
+      })
+    ).toBe(false);
+    expect(zoom()).toBe(own);
+    // A pinch Chrome handed to the app comes back from the shell only.
+    fire('message', {
+      source: {},
+      data: { type: 'vibe:artifact:zoom', deltaY: 50, x: 400, y: 300 },
+    });
+    expect(zoom()).toBe(own);
+    fire('message', {
+      source: shell,
+      data: { type: 'vibe:artifact:zoom', deltaY: 50, x: 400, y: 300 },
+    });
+    expect(zoom()).toBeCloseTo(own * Math.exp(-0.5));
     // Clamped, and a gesture without a position zooms about the center.
     fire('gesturestart', { scale: 1 });
     fire('gesturechange', { scale: 100 });
     expect(zoom()).toBe(5);
     expect(Number.isFinite(root.scrollLeft + root.scrollTop)).toBe(true);
+  });
+
+  it('relays forwarded pinches from the app into the document frame only', () => {
+    const relay = preview(false).html.match(
+      /<script nonce="[^"]+">([\s\S]*?)<\/script>/
+    )![1];
+    let onMessage: (event: object) => void = () => {};
+    const posted: unknown[] = [];
+    const parent = {};
+    runInNewContext(relay, {
+      parent,
+      addEventListener: (_: string, listener: (event: object) => void) =>
+        (onMessage = listener),
+      document: {
+        documentElement: { style: {} },
+        querySelector: () => ({
+          contentWindow: { postMessage: (data: unknown) => posted.push(data) },
+        }),
+      },
+    });
+    const zoom = { type: 'vibe:artifact:zoom', deltaY: -10, x: 1, y: 2 };
+    onMessage({ source: {}, data: zoom });
+    onMessage({ source: parent, data: { ...zoom, x: 'evil' } });
+    expect(posted).toEqual([]);
+    onMessage({ source: parent, data: { ...zoom, extra: 'dropped' } });
+    expect(posted).toEqual([zoom]);
   });
 });
 

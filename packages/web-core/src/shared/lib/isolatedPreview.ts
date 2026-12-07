@@ -85,18 +85,27 @@ function installArtifactAutoHeight() {
   );
 }
 
-// Serialized into the sandbox. Pinch zooms the artifact document itself (CSS zoom, like the browser's own
-// zoom) about the pointer; two-finger scrolling stays native. A pinch inside
-// this frame never reaches the app, so without this it zooms the whole app.
-// Safari 18+ sends ctrl+wheel alongside its GestureEvents, so a gesture owns
-// the zoom while it lasts.
+// Serialized into the sandbox. Pinch zooms the artifact document itself (CSS
+// zoom, like the browser's own zoom) about the pointer; two-finger scrolling
+// stays native. A pinch inside this frame never reaches the app, so without
+// this it zooms the whole app. Safari 18+ sends ctrl+wheel alongside its
+// GestureEvents, so a gesture owns the zoom while it lasts. Chrome may hand a
+// pinch over this out-of-process frame to the app instead, which forwards it
+// as a `vibe:artifact:zoom` message. Documents that zoom themselves (maps,
+// charts) cancel the event first and keep it.
 // ponytail: one reflow per step, so a ~5k-row table pinches at ~10fps;
 // preview with a transform and commit on gesture end if that matters.
 function installArtifactPinchZoom() {
   let zoom = 1;
   let gesture = 0;
-  const zoomBy = (k: number, x: number, y: number) => {
-    const next = Math.min(5, Math.max(1, zoom * k));
+  const pinch = (deltaY: number, x: number, y: number) => {
+    const next = Math.min(
+      5,
+      Math.max(1, zoom * Math.exp(-Math.max(-50, Math.min(50, deltaY)) * 0.01))
+    );
+    zoomTo(next, x, y);
+  };
+  const zoomTo = (next: number, x: number, y: number) => {
     if (!Number.isFinite(next) || next === zoom) return;
     const root = document.scrollingElement ?? document.documentElement;
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
@@ -113,15 +122,19 @@ function installArtifactPinchZoom() {
   addEventListener(
     'wheel',
     (event) => {
-      if (!event.ctrlKey) return;
+      if (!event.ctrlKey || event.defaultPrevented) return;
       event.preventDefault();
-      if (gesture) return;
-      const delta = Math.max(-50, Math.min(50, event.deltaY));
-      zoomBy(Math.exp(-delta * 0.01), event.clientX, event.clientY);
+      if (!gesture) pinch(event.deltaY, event.clientX, event.clientY);
     },
     { passive: false }
   );
+  addEventListener('message', (event) => {
+    const data = event.data;
+    if (event.source !== parent || data?.type !== 'vibe:artifact:zoom') return;
+    pinch(data.deltaY, data.x, data.y);
+  });
   const onGesture = (event: Event) => {
+    if (event.defaultPrevented) return;
     event.preventDefault();
     const { scale, clientX, clientY } = event as Event & {
       scale: number;
@@ -131,7 +144,11 @@ function installArtifactPinchZoom() {
     if (event.type === 'gesturestart') gesture = 1;
     else if (event.type === 'gestureend') gesture = 0;
     else if (gesture && scale > 0) {
-      zoomBy(scale / gesture, clientX, clientY);
+      zoomTo(
+        Math.min(5, Math.max(1, (zoom * scale) / gesture)),
+        clientX,
+        clientY
+      );
       gesture = scale;
     }
   };
@@ -192,5 +209,5 @@ addEventListener('unhandledrejection', () => parent.postMessage({ type: 'vibe:ar
   // fractional position WebKit clips the inner frame a pixel short of this
   // wrapper, so the wrapper takes the inner canvas color whenever it is
   // opaque; otherwise that pixel shows as a hairline along the edge.
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${escape(policy)}"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%;display:block;background:var(--canvas,white)}${input && !svg ? 'html,body{overflow:clip}' : ''}</style><script nonce="${nonce}">addEventListener('message', e => { ${bridge} if (e.source !== document.querySelector('iframe')?.contentWindow) return; if (e.data === 'vibe:artifact:escape') parent.postMessage(e.data, '*'); else if (e.data?.type === 'vibe:artifact:error' && typeof e.data.message === 'string') parent.postMessage({ type: e.data.type, message: e.data.message.slice(0, 500) }, '*'); else if (e.data?.type === 'vibe:artifact:resize' && Number.isFinite(e.data.height)) { if (/^rgb\\(\\d{1,3}, \\d{1,3}, \\d{1,3}\\)$/.test(e.data.background)) document.documentElement.style.setProperty('--canvas', e.data.background); else document.documentElement.style.removeProperty('--canvas'); parent.postMessage({ type: e.data.type, height: Math.max(0, Math.min(10000, e.data.height)) }, '*'); } });</script><iframe title="Artifact document" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escape(inner)}"></iframe>`;
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${escape(policy)}"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%;display:block;background:var(--canvas,white)}${input && !svg ? 'html,body{overflow:clip}' : ''}</style><script nonce="${nonce}">addEventListener('message', e => { if (e.source === parent && e.data?.type === 'vibe:artifact:zoom') { const d = e.data; if ([d.deltaY, d.x, d.y].every(Number.isFinite)) document.querySelector('iframe')?.contentWindow.postMessage({ type: d.type, deltaY: d.deltaY, x: d.x, y: d.y }, '*'); return; } ${bridge} if (e.source !== document.querySelector('iframe')?.contentWindow) return; if (e.data === 'vibe:artifact:escape') parent.postMessage(e.data, '*'); else if (e.data?.type === 'vibe:artifact:error' && typeof e.data.message === 'string') parent.postMessage({ type: e.data.type, message: e.data.message.slice(0, 500) }, '*'); else if (e.data?.type === 'vibe:artifact:resize' && Number.isFinite(e.data.height)) { if (/^rgb\\(\\d{1,3}, \\d{1,3}, \\d{1,3}\\)$/.test(e.data.background)) document.documentElement.style.setProperty('--canvas', e.data.background); else document.documentElement.style.removeProperty('--canvas'); parent.postMessage({ type: e.data.type, height: Math.max(0, Math.min(10000, e.data.height)) }, '*'); } });</script><iframe title="Artifact document" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escape(inner)}"></iframe>`;
 }

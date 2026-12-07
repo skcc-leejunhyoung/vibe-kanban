@@ -426,6 +426,32 @@ function ArtifactViewer({
   ].includes(artifact.mime);
   const canShare = typeof navigator.share === 'function';
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [pictureFailed, setPictureFailed] = useState(false);
+  // Chrome can deliver a pinch over the out-of-process preview frame to this
+  // document (target: the iframe element) and zoom the whole app; hand it to
+  // the frame, which zooms its own document.
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    const onWheel = (event: WheelEvent) => {
+      const frame = frameRef.current;
+      if (!event.ctrlKey || !frame || event.target !== frame) return;
+      event.preventDefault();
+      const rect = frame.getBoundingClientRect();
+      frame.contentWindow?.postMessage(
+        {
+          type: 'vibe:artifact:zoom',
+          deltaY: event.deltaY,
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top,
+        },
+        '*'
+      );
+    };
+    content.addEventListener('wheel', onWheel, { passive: false });
+    return () => content.removeEventListener('wheel', onWheel);
+  }, []);
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.source !== frameRef.current?.contentWindow) return;
@@ -447,6 +473,8 @@ function ArtifactViewer({
   const isSvg = artifact.mime === 'image/svg+xml';
   // Any image type, including ones the chat tiles skip (avif, heic).
   const isPicture = artifact.mime.startsWith('image/');
+  // An SVG with relative files uses the preview build's copy, which inlines
+  // them; otherwise the original, which keeps foreignObject labels and fonts.
   const svgImage = query.data?.preview?.image;
   const svgBlob = useMemo(
     () =>
@@ -454,7 +482,7 @@ function ArtifactViewer({
     [svgImage]
   );
   const blobUrl = useObjectUrl(
-    isSvg
+    isSvg && svgBlob
       ? svgBlob
       : embedDocument || kind === 'video' || isPicture
         ? query.data?.blob
@@ -490,18 +518,19 @@ function ArtifactViewer({
           {text || t('artifacts.binary')}
         </pre>
       );
-    // Pictures fit the viewer and pinch and pan. An SVG shown as an image fits
-    // with or without a viewBox and runs no scripts; it is the preview build's
-    // copy, with its files inlined. Its white canvas matches the HTML preview,
-    // since diagrams are often transparent.
-    if (isPicture)
+    // Pictures fit the viewer and pinch and pan; rasters never upscale. An SVG
+    // shown as an image fits with or without a viewBox and runs no scripts;
+    // its white canvas matches the HTML preview, since diagrams are often
+    // transparent. A type this browser cannot draw falls through below.
+    if (isPicture && !pictureFailed)
       return blobUrl ? (
         <ZoomPane fill>
           <img
             src={blobUrl}
             alt={artifact.name}
             draggable={false}
-            className={`h-full w-full object-contain${isSvg ? ' bg-white' : ''}`}
+            onError={() => setPictureFailed(true)}
+            className={`h-full w-full ${isSvg ? 'bg-white object-contain' : 'object-scale-down'}`}
           />
         </ZoomPane>
       ) : null;
@@ -583,7 +612,9 @@ function ArtifactViewer({
           {error}
         </p>
       ))}
-      <div className="relative min-h-0 flex-1">{renderContent()}</div>
+      <div ref={contentRef} className="relative min-h-0 flex-1">
+        {renderContent()}
+      </div>
       <div className="flex shrink-0 items-center justify-between gap-4 bg-black/60 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 text-xs">
         <p className="truncate text-white/70">{metadata}</p>
         <div className="flex shrink-0 items-center gap-4">
