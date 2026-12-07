@@ -56,7 +56,6 @@ const MermaidPreviewDialog = defineModal<PreviewProps, void>(
       void modal.hide();
       modal.remove();
     };
-    const Diagram = isolated ? IsolatedMermaidDiagram : InlineMermaidDiagram;
     return (
       <Dialog
         open={modal.visible}
@@ -64,15 +63,23 @@ const MermaidPreviewDialog = defineModal<PreviewProps, void>(
         fullscreen
         aria-label="Mermaid diagram"
       >
-        <ZoomPane>
-          <div className="w-screen bg-primary [&_iframe]:pointer-events-none">
-            <Diagram {...props} />
-          </div>
-        </ZoomPane>
+        <MermaidZoomView {...props} isolated={isolated} />
       </Dialog>
     );
   })
 );
+
+/** Edge-to-edge diagram with pinch/scroll zoom; fills a positioned parent. */
+export function MermaidZoomView({ isolated, ...props }: PreviewProps) {
+  const Diagram = isolated ? IsolatedMermaidDiagram : InlineMermaidDiagram;
+  return (
+    <ZoomPane>
+      <div className="w-screen bg-primary [&_iframe]:pointer-events-none">
+        <Diagram {...props} />
+      </div>
+    </ZoomPane>
+  );
+}
 
 // Mermaid loads image nodes while rendering, before its SVG is sanitized.
 // Artifact diagrams must run the renderer itself behind the preview CSP.

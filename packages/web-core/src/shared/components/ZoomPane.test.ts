@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { clampView, wheelView, zoomAbout } from './ZoomPane';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  attachZoomGestures,
+  clampView,
+  wheelView,
+  zoomAbout,
+} from './ZoomPane';
 
 describe('ZoomPane geometry', () => {
   it('keeps the anchor point fixed while scaling and clamps the scale', () => {
@@ -56,5 +61,123 @@ describe('ZoomPane geometry', () => {
       0
     );
     expect(notch.s).toBeCloseTo(Math.exp(0.5));
+  });
+});
+
+describe('ZoomPane gestures', () => {
+  // An 800x600 viewport filled by its content at 1x.
+  function setup() {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      }
+    );
+    const listeners = new Map<string, (event: object) => void>();
+    const viewport = {
+      clientWidth: 800,
+      clientHeight: 600,
+      getBoundingClientRect: () => ({ left: 0, top: 0 }),
+      setPointerCapture() {},
+      addEventListener: (type: string, listener: (event: object) => void) =>
+        listeners.set(type, listener),
+      removeEventListener: (type: string) => listeners.delete(type),
+    };
+    const content = {
+      offsetWidth: 800,
+      offsetHeight: 600,
+      style: { transform: '' },
+    };
+    const detach = attachZoomGestures(
+      viewport as unknown as HTMLElement,
+      content as unknown as HTMLElement
+    );
+    const fire = (type: string, init: object = {}) =>
+      listeners.get(type)!({ type, preventDefault() {}, ...init });
+    // Untouched content has no transform yet: 1x at the origin.
+    const view = () => {
+      const [x = 0, y = 0, s = 1] = (
+        content.style.transform.match(/-?[\d.]+/g) ?? []
+      ).map(Number);
+      return { x, y, s };
+    };
+    const expectView = (x: number, y: number, s: number) => {
+      const actual = view();
+      expect(actual.x).toBeCloseTo(x);
+      expect(actual.y).toBeCloseTo(y);
+      expect(actual.s).toBeCloseTo(s);
+    };
+    return { listeners, detach, fire, view, expectView };
+  }
+  const at = { clientX: 400, clientY: 300 };
+
+  it('zooms a Safari pinch once even though ctrl+wheel arrives too', () => {
+    const { fire, view, expectView } = setup();
+    fire('gesturestart', { scale: 1, ...at });
+    fire('gesturechange', { scale: 1.5, ...at });
+    fire('wheel', {
+      ctrlKey: true,
+      deltaX: 0,
+      deltaY: -50,
+      deltaMode: 0,
+      ...at,
+    });
+    fire('gesturechange', { scale: 2, ...at });
+    fire('gestureend', { scale: 2, ...at });
+    // Exactly 2x, with the point under the pointer kept in place.
+    expectView(-400, -300, 2);
+    // After the gesture, ctrl+wheel (Chrome, Firefox) zooms again.
+    fire('wheel', {
+      ctrlKey: true,
+      deltaX: 0,
+      deltaY: -10,
+      deltaMode: 0,
+      ...at,
+    });
+    expect(view().s).toBeCloseTo(2 * Math.exp(0.1));
+  });
+
+  it('leaves a touch pinch to the pointers and centers a gesture without a position', () => {
+    const { fire, view, expectView } = setup();
+    for (const pointerId of [1, 2])
+      fire('pointerdown', {
+        pointerId,
+        pointerType: 'touch',
+        clientX: 300 + pointerId * 100,
+        clientY: 300,
+      });
+    fire('gesturestart', { scale: 1, ...at });
+    fire('gesturechange', { scale: 2, ...at });
+    expect(view().s).toBe(1);
+    for (const pointerId of [1, 2])
+      fire('pointercancel', { pointerId, clientX: 0, clientY: 0 });
+    fire('gestureend', { scale: 2 });
+    fire('gesturestart', { scale: 1 });
+    fire('gesturechange', { scale: 2 });
+    expectView(-400, -300, 2);
+  });
+
+  it('pans on two-finger scroll and removes every listener on cleanup', () => {
+    const { fire, view, expectView, detach, listeners } = setup();
+    fire('wheel', {
+      ctrlKey: true,
+      deltaX: 0,
+      deltaY: -50,
+      deltaMode: 0,
+      clientX: 0,
+      clientY: 0,
+    });
+    const zoomed = view();
+    fire('wheel', {
+      ctrlKey: false,
+      deltaX: 30,
+      deltaY: 40,
+      deltaMode: 0,
+      ...at,
+    });
+    expectView(zoomed.x - 30, zoomed.y - 40, zoomed.s);
+    detach();
+    expect(listeners.size).toBe(0);
   });
 });

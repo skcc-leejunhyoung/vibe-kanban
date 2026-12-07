@@ -35,8 +35,67 @@ function preview(interactive = true, svg = false) {
     resize: nodes.find((node) =>
       node.textContent.includes('new ResizeObserver')
     )?.textContent,
+    pinch: nodes.find((node) => node.textContent.includes('gesturestart'))
+      ?.textContent,
   };
 }
+
+describe('artifact pinch zoom', () => {
+  it('zooms the document about the pointer, once per Safari pinch, only outside forms', () => {
+    expect(preview(true).pinch).toBeUndefined();
+    const listeners: Record<string, (event: object) => void> = {};
+    const style: Record<string, string> = {};
+    const zoom = () => Number(style.zoom ?? 1);
+    const root = {
+      scrollLeft: 0,
+      scrollTop: 0,
+      get scrollWidth() {
+        return 1000 * zoom();
+      },
+      get scrollHeight() {
+        return 2000 * zoom();
+      },
+    };
+    runInNewContext(preview(false).pinch!, {
+      innerWidth: 800,
+      innerHeight: 600,
+      addEventListener: (type: string, listener: (event: object) => void) =>
+        (listeners[type] = listener),
+      document: {
+        scrollingElement: root,
+        documentElement: {
+          style: { setProperty: (k: string, v: string) => (style[k] = v) },
+        },
+      },
+    });
+    const fire = (type: string, init: object) => {
+      const preventDefault = vi.fn();
+      listeners[type]({ type, preventDefault, ...init });
+      return preventDefault.mock.calls.length > 0;
+    };
+    const at = { clientX: 400, clientY: 300 };
+
+    // Two-finger scrolling stays native.
+    expect(fire('wheel', { ctrlKey: false, deltaY: 50, ...at })).toBe(false);
+    expect(style.zoom).toBeUndefined();
+    // A pinch zooms, and the point under the pointer stays put.
+    expect(fire('wheel', { ctrlKey: true, deltaY: -50, ...at })).toBe(true);
+    expect(zoom()).toBeCloseTo(Math.exp(0.5));
+    expect((root.scrollLeft + 400) / root.scrollWidth).toBeCloseTo(0.4);
+    // Safari sends ctrl+wheel alongside the gesture; only the gesture counts.
+    const before = zoom();
+    fire('gesturestart', { scale: 1 });
+    fire('gesturechange', { scale: 2, ...at });
+    fire('wheel', { ctrlKey: true, deltaY: -50, ...at });
+    fire('gestureend', { scale: 2 });
+    expect(zoom()).toBeCloseTo(before * 2);
+    // Clamped, and a gesture without a position zooms about the center.
+    fire('gesturestart', { scale: 1 });
+    fire('gesturechange', { scale: 100 });
+    expect(zoom()).toBe(5);
+    expect(Number.isFinite(root.scrollLeft + root.scrollTop)).toBe(true);
+  });
+});
 
 describe('interactive artifact layout', () => {
   it('keeps both sandboxes and the network policy while disabling document scrolling only for inputs', () => {

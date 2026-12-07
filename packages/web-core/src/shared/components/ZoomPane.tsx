@@ -67,6 +67,157 @@ export function wheelView(
 
 type GestureEvent = Event & { scale: number; clientX: number; clientY: number };
 
+/** Wires the gestures onto a viewport and its content; returns the cleanup. */
+export function attachZoomGestures(
+  viewport: HTMLElement,
+  content: HTMLElement
+): () => void {
+  let view: ZoomView = { s: 1, x: 0, y: 0 };
+  const pointers = new Map<
+    number,
+    { x: number; y: number; startX: number; startY: number }
+  >();
+  let lastTap = 0;
+
+  const render = (next: ZoomView) => {
+    view = clampView(
+      next,
+      content.offsetWidth,
+      content.offsetHeight,
+      viewport.clientWidth,
+      viewport.clientHeight
+    );
+    content.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.s})`;
+  };
+  const local = (clientX: number, clientY: number) => {
+    const rect = viewport.getBoundingClientRect();
+    return [clientX - rect.left, clientY - rect.top] as const;
+  };
+  const onDown = (event: PointerEvent) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.preventDefault();
+    viewport.setPointerCapture(event.pointerId);
+    pointers.set(event.pointerId, {
+      x: event.clientX,
+      y: event.clientY,
+      startX: event.clientX,
+      startY: event.clientY,
+    });
+  };
+  const onMove = (event: PointerEvent) => {
+    const prev = pointers.get(event.pointerId);
+    if (!prev) return;
+    const other = [...pointers.entries()].find(
+      ([id]) => id !== event.pointerId
+    )?.[1];
+    const dx = event.clientX - prev.x;
+    const dy = event.clientY - prev.y;
+    if (other) {
+      // Pinch: the midpoint moves by half of this pointer's delta, then the
+      // content scales about the new midpoint.
+      const before = Math.hypot(prev.x - other.x, prev.y - other.y) || 1;
+      const after = Math.hypot(
+        event.clientX - other.x,
+        event.clientY - other.y
+      );
+      const [mx, my] = local(
+        (event.clientX + other.x) / 2,
+        (event.clientY + other.y) / 2
+      );
+      render(
+        zoomAbout(
+          { ...view, x: view.x + dx / 2, y: view.y + dy / 2 },
+          after / before,
+          mx,
+          my
+        )
+      );
+    } else if (pointers.size === 1) {
+      render({ ...view, x: view.x + dx, y: view.y + dy });
+    }
+    pointers.set(event.pointerId, {
+      ...prev,
+      x: event.clientX,
+      y: event.clientY,
+    });
+  };
+  const onUp = (event: PointerEvent) => {
+    const pointer = pointers.get(event.pointerId);
+    if (!pointer) return;
+    pointers.delete(event.pointerId);
+    const tap =
+      event.type === 'pointerup' &&
+      pointers.size === 0 &&
+      Math.hypot(
+        event.clientX - pointer.startX,
+        event.clientY - pointer.startY
+      ) < 12;
+    if (!tap) {
+      lastTap = 0;
+      return;
+    }
+    if (event.timeStamp - lastTap < 300) {
+      lastTap = 0;
+      const [px, py] = local(event.clientX, event.clientY);
+      render(zoomAbout(view, view.s > 1 ? 1 / view.s : 2.5, px, py));
+    } else {
+      lastTap = event.timeStamp;
+    }
+  };
+  // Safari reports a trackpad pinch as GestureEvents (scale is cumulative);
+  // Safari 18+ also sends ctrl+wheel for the same pinch, so the gesture owns
+  // the zoom while it lasts. A touch pinch fires GestureEvents too, but the
+  // pointer handlers already own that one.
+  let gestureScale = 1;
+  let gesturing = false;
+  const onWheel = (event: WheelEvent) => {
+    event.preventDefault();
+    if (gesturing && event.ctrlKey) return;
+    const [px, py] = local(event.clientX, event.clientY);
+    render(wheelView(view, event, px, py));
+  };
+  const onGesture = (event: Event) => {
+    event.preventDefault();
+    gesturing = event.type !== 'gestureend';
+    const gesture = event as GestureEvent;
+    if (event.type === 'gesturestart') gestureScale = 1;
+    const k = gesture.scale / gestureScale;
+    gestureScale = gesture.scale;
+    if (pointers.size > 0 || !Number.isFinite(k) || k <= 0) return;
+    // Fall back to the center if this engine omits the pointer position.
+    const [px, py] = Number.isFinite(gesture.clientX)
+      ? local(gesture.clientX, gesture.clientY)
+      : [viewport.clientWidth / 2, viewport.clientHeight / 2];
+    render(zoomAbout(view, k, px, py));
+  };
+
+  // Re-fit when the child gets its size (image decode, diagram height) or
+  // the viewport rotates.
+  const observer = new ResizeObserver(() => render(view));
+  observer.observe(viewport);
+  observer.observe(content);
+  viewport.addEventListener('pointerdown', onDown);
+  viewport.addEventListener('pointermove', onMove);
+  viewport.addEventListener('pointerup', onUp);
+  viewport.addEventListener('pointercancel', onUp);
+  // React registers wheel as passive; preventDefault needs a native listener.
+  viewport.addEventListener('wheel', onWheel, { passive: false });
+  viewport.addEventListener('gesturestart', onGesture);
+  viewport.addEventListener('gesturechange', onGesture);
+  viewport.addEventListener('gestureend', onGesture);
+  return () => {
+    observer.disconnect();
+    viewport.removeEventListener('pointerdown', onDown);
+    viewport.removeEventListener('pointermove', onMove);
+    viewport.removeEventListener('pointerup', onUp);
+    viewport.removeEventListener('pointercancel', onUp);
+    viewport.removeEventListener('wheel', onWheel);
+    viewport.removeEventListener('gesturestart', onGesture);
+    viewport.removeEventListener('gesturechange', onGesture);
+    viewport.removeEventListener('gestureend', onGesture);
+  };
+}
+
 // Pinch, drag, wheel and double-tap zoom for a single child. Pointer events
 // plus touch-action:none work under the app-level pinch block (installAppZoom)
 // and never zoom the page itself. Only a transform changes, so the browser
@@ -89,150 +240,7 @@ export function ZoomPane({
     const viewport = viewportRef.current;
     const content = contentRef.current;
     if (!viewport || !content) return;
-    let view: ZoomView = { s: 1, x: 0, y: 0 };
-    const pointers = new Map<
-      number,
-      { x: number; y: number; startX: number; startY: number }
-    >();
-    let lastTap = 0;
-
-    const render = (next: ZoomView) => {
-      view = clampView(
-        next,
-        content.offsetWidth,
-        content.offsetHeight,
-        viewport.clientWidth,
-        viewport.clientHeight
-      );
-      content.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.s})`;
-    };
-    const local = (clientX: number, clientY: number) => {
-      const rect = viewport.getBoundingClientRect();
-      return [clientX - rect.left, clientY - rect.top] as const;
-    };
-    const onDown = (event: PointerEvent) => {
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      event.preventDefault();
-      viewport.setPointerCapture(event.pointerId);
-      pointers.set(event.pointerId, {
-        x: event.clientX,
-        y: event.clientY,
-        startX: event.clientX,
-        startY: event.clientY,
-      });
-    };
-    const onMove = (event: PointerEvent) => {
-      const prev = pointers.get(event.pointerId);
-      if (!prev) return;
-      const other = [...pointers.entries()].find(
-        ([id]) => id !== event.pointerId
-      )?.[1];
-      const dx = event.clientX - prev.x;
-      const dy = event.clientY - prev.y;
-      if (other) {
-        // Pinch: the midpoint moves by half of this pointer's delta, then the
-        // content scales about the new midpoint.
-        const before = Math.hypot(prev.x - other.x, prev.y - other.y) || 1;
-        const after = Math.hypot(
-          event.clientX - other.x,
-          event.clientY - other.y
-        );
-        const [mx, my] = local(
-          (event.clientX + other.x) / 2,
-          (event.clientY + other.y) / 2
-        );
-        render(
-          zoomAbout(
-            { ...view, x: view.x + dx / 2, y: view.y + dy / 2 },
-            after / before,
-            mx,
-            my
-          )
-        );
-      } else if (pointers.size === 1) {
-        render({ ...view, x: view.x + dx, y: view.y + dy });
-      }
-      pointers.set(event.pointerId, {
-        ...prev,
-        x: event.clientX,
-        y: event.clientY,
-      });
-    };
-    const onUp = (event: PointerEvent) => {
-      const pointer = pointers.get(event.pointerId);
-      if (!pointer) return;
-      pointers.delete(event.pointerId);
-      const tap =
-        event.type === 'pointerup' &&
-        pointers.size === 0 &&
-        Math.hypot(
-          event.clientX - pointer.startX,
-          event.clientY - pointer.startY
-        ) < 12;
-      if (!tap) {
-        lastTap = 0;
-        return;
-      }
-      if (event.timeStamp - lastTap < 300) {
-        lastTap = 0;
-        const [px, py] = local(event.clientX, event.clientY);
-        render(zoomAbout(view, view.s > 1 ? 1 / view.s : 2.5, px, py));
-      } else {
-        lastTap = event.timeStamp;
-      }
-    };
-    // Safari reports a trackpad pinch as GestureEvents (scale is cumulative);
-    // Safari 18+ also sends ctrl+wheel for the same pinch, so the gesture owns
-    // the zoom while it lasts. A touch pinch fires GestureEvents too, but the
-    // pointer handlers already own that one.
-    let gestureScale = 1;
-    let gesturing = false;
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      if (gesturing && event.ctrlKey) return;
-      const [px, py] = local(event.clientX, event.clientY);
-      render(wheelView(view, event, px, py));
-    };
-    const onGesture = (event: Event) => {
-      event.preventDefault();
-      gesturing = event.type !== 'gestureend';
-      const gesture = event as GestureEvent;
-      if (event.type === 'gesturestart') gestureScale = 1;
-      const k = gesture.scale / gestureScale;
-      gestureScale = gesture.scale;
-      if (pointers.size > 0 || !Number.isFinite(k) || k <= 0) return;
-      // Fall back to the center if this engine omits the pointer position.
-      const [px, py] = Number.isFinite(gesture.clientX)
-        ? local(gesture.clientX, gesture.clientY)
-        : [viewport.clientWidth / 2, viewport.clientHeight / 2];
-      render(zoomAbout(view, k, px, py));
-    };
-
-    // Re-fit when the child gets its size (image decode, diagram height) or
-    // the viewport rotates.
-    const observer = new ResizeObserver(() => render(view));
-    observer.observe(viewport);
-    observer.observe(content);
-    viewport.addEventListener('pointerdown', onDown);
-    viewport.addEventListener('pointermove', onMove);
-    viewport.addEventListener('pointerup', onUp);
-    viewport.addEventListener('pointercancel', onUp);
-    // React registers wheel as passive; preventDefault needs a native listener.
-    viewport.addEventListener('wheel', onWheel, { passive: false });
-    viewport.addEventListener('gesturestart', onGesture);
-    viewport.addEventListener('gesturechange', onGesture);
-    viewport.addEventListener('gestureend', onGesture);
-    return () => {
-      observer.disconnect();
-      viewport.removeEventListener('pointerdown', onDown);
-      viewport.removeEventListener('pointermove', onMove);
-      viewport.removeEventListener('pointerup', onUp);
-      viewport.removeEventListener('pointercancel', onUp);
-      viewport.removeEventListener('wheel', onWheel);
-      viewport.removeEventListener('gesturestart', onGesture);
-      viewport.removeEventListener('gesturechange', onGesture);
-      viewport.removeEventListener('gestureend', onGesture);
-    };
+    return attachZoomGestures(viewport, content);
   }, []);
 
   return (

@@ -45,7 +45,7 @@ export function buildArtifactPreview(
   resources: PreviewResource[],
   svg = false,
   input?: ArtifactInputBridge
-): { srcDoc: string; warnings: string[] } {
+): { srcDoc: string; warnings: string[]; image?: string } {
   if (source.length > 2 * 1024 * 1024)
     throw new Error('Preview exceeds 2 MiB; use Source or Download.');
   if (svg) {
@@ -148,9 +148,13 @@ export function buildArtifactPreview(
   doc.querySelectorAll('style').forEach((node) => {
     node.textContent = rewriteCss(node.textContent ?? '', path);
   });
+  // The resolved SVG as a standalone image: dependencies are data URLs now,
+  // and XMLSerializer declares the namespaces (xlink:href) an image needs.
+  const root = svg ? doc.querySelector('svg') : null;
   return {
     srcDoc: isolatePreviewDocument(doc, svg, input),
     warnings: [...warnings],
+    image: root ? new XMLSerializer().serializeToString(root) : undefined,
   };
 }
 

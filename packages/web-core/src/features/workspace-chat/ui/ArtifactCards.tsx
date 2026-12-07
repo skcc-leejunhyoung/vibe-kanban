@@ -32,7 +32,10 @@ import { isPendingProcessId } from '@/shared/providers/executionProcessScope';
 import { ExecutionProcessesContext } from '@/shared/hooks/useExecutionProcessesContext';
 import { workspaceSessionKeys } from '@/shared/hooks/workspaceSessionKeys';
 import { MarkdownPreview } from '@/shared/components/MarkdownPreview';
-import { MermaidDiagram } from '@/shared/components/MermaidDiagram';
+import {
+  MermaidDiagram,
+  MermaidZoomView,
+} from '@/shared/components/MermaidDiagram';
 import { PdfPages } from '@/shared/components/PdfPages';
 import { ZoomPane } from '@/shared/components/ZoomPane';
 import { ImagePreviewDialog } from '@/shared/dialogs/wysiwyg/ImagePreviewDialog';
@@ -442,8 +445,20 @@ function ArtifactViewer({
   // renderer instead of the browser's own viewer.
   const embedDocument = isDocument && canEmbedPdf();
   const isSvg = artifact.mime === 'image/svg+xml';
+  // Any image type, including ones the chat tiles skip (avif, heic).
+  const isPicture = artifact.mime.startsWith('image/');
+  const svgImage = query.data?.preview?.image;
+  const svgBlob = useMemo(
+    () =>
+      svgImage ? new Blob([svgImage], { type: 'image/svg+xml' }) : undefined,
+    [svgImage]
+  );
   const blobUrl = useObjectUrl(
-    embedDocument || kind === 'video' || isSvg ? query.data?.blob : undefined
+    isSvg
+      ? svgBlob
+      : embedDocument || kind === 'video' || isPicture
+        ? query.data?.blob
+        : undefined
   );
   const warnings = [
     ...(query.data?.warnings ?? []),
@@ -475,17 +490,18 @@ function ArtifactViewer({
           {text || t('artifacts.binary')}
         </pre>
       );
-    // An SVG is a picture: as an image it fits the viewer (with or without a
-    // viewBox) and pinches and pans like one. Image SVGs run no scripts and
-    // load nothing external; the preview build above still validates it.
-    if (preview && isSvg)
+    // Pictures fit the viewer and pinch and pan. An SVG shown as an image fits
+    // with or without a viewBox and runs no scripts; it is the preview build's
+    // copy, with its files inlined. Its white canvas matches the HTML preview,
+    // since diagrams are often transparent.
+    if (isPicture)
       return blobUrl ? (
         <ZoomPane fill>
           <img
             src={blobUrl}
             alt={artifact.name}
             draggable={false}
-            className="h-full w-full bg-white object-contain"
+            className={`h-full w-full object-contain${isSvg ? ' bg-white' : ''}`}
           />
         </ZoomPane>
       ) : null;
@@ -523,13 +539,11 @@ function ArtifactViewer({
       ) : null;
     if (artifact.mime === 'text/vnd.mermaid')
       return (
-        <div className="h-full overflow-auto bg-primary text-normal">
-          <MermaidDiagram
-            chart={text}
-            theme={getResolvedTheme(theme)}
-            isolated
-          />
-        </div>
+        <MermaidZoomView
+          chart={text}
+          theme={getResolvedTheme(theme)}
+          isolated
+        />
       );
     if (artifact.mime === 'text/markdown')
       return (

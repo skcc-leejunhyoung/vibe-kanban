@@ -85,6 +85,61 @@ function installArtifactAutoHeight() {
   );
 }
 
+// Serialized into the sandbox. Pinch zooms the artifact document itself (CSS zoom, like the browser's own
+// zoom) about the pointer; two-finger scrolling stays native. A pinch inside
+// this frame never reaches the app, so without this it zooms the whole app.
+// Safari 18+ sends ctrl+wheel alongside its GestureEvents, so a gesture owns
+// the zoom while it lasts.
+// ponytail: one reflow per step, so a ~5k-row table pinches at ~10fps;
+// preview with a transform and commit on gesture end if that matters.
+function installArtifactPinchZoom() {
+  let zoom = 1;
+  let gesture = 0;
+  const zoomBy = (k: number, x: number, y: number) => {
+    const next = Math.min(5, Math.max(1, zoom * k));
+    if (!Number.isFinite(next) || next === zoom) return;
+    const root = document.scrollingElement ?? document.documentElement;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      x = innerWidth / 2;
+      y = innerHeight / 2;
+    }
+    const fx = (root.scrollLeft + x) / root.scrollWidth;
+    const fy = (root.scrollTop + y) / root.scrollHeight;
+    zoom = next;
+    document.documentElement.style.setProperty('zoom', String(zoom));
+    root.scrollLeft = fx * root.scrollWidth - x;
+    root.scrollTop = fy * root.scrollHeight - y;
+  };
+  addEventListener(
+    'wheel',
+    (event) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      if (gesture) return;
+      const delta = Math.max(-50, Math.min(50, event.deltaY));
+      zoomBy(Math.exp(-delta * 0.01), event.clientX, event.clientY);
+    },
+    { passive: false }
+  );
+  const onGesture = (event: Event) => {
+    event.preventDefault();
+    const { scale, clientX, clientY } = event as Event & {
+      scale: number;
+      clientX: number;
+      clientY: number;
+    };
+    if (event.type === 'gesturestart') gesture = 1;
+    else if (event.type === 'gestureend') gesture = 0;
+    else if (gesture && scale > 0) {
+      zoomBy(scale / gesture, clientX, clientY);
+      gesture = scale;
+    }
+  };
+  addEventListener('gesturestart', onGesture);
+  addEventListener('gesturechange', onGesture);
+  addEventListener('gestureend', onGesture);
+}
+
 export function isolatePreviewDocument(
   doc: Document,
   svg = false,
@@ -102,6 +157,14 @@ export function isolatePreviewDocument(
 addEventListener('error', e => parent.postMessage({ type: 'vibe:artifact:error', message: String(e.message || 'Resource failed to load').slice(0, 500) }, '*'), true);
 addEventListener('unhandledrejection', () => parent.postMessage({ type: 'vibe:artifact:error', message: 'An asynchronous script or dependency failed. Use Source or development server Preview.' }, '*'));`;
   doc.head.prepend(escapeKey);
+  // Inline forms size themselves to their content and clip overflow, so only
+  // previews that scroll get pinch zoom.
+  if (!input) {
+    const pinch = doc.createElement('script');
+    pinch.setAttribute('nonce', nonce);
+    pinch.textContent = `(${installArtifactPinchZoom.toString()})();`;
+    doc.head.prepend(pinch);
+  }
   if (input && !svg) {
     const layout = doc.createElement('style');
     layout.textContent =
