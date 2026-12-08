@@ -555,6 +555,15 @@ class PeriodicTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_decision_note_without_pr_does_not_change_the_registry(self):
+        _, _, values = self.fixture()
+        values['board']['needs'] = [{'id': 'n-1', 'pr': 17, 'pr_url': 'https://github.com/synthetic/widgets/pull/17', 'text': 'Decide'}]
+        before = adapter.registry(self.ap, self.config)
+        values['board']['needs'].append({'id': 'n-2', 'pr': None, 'pr_url': None, 'text': 'Approve a restart'})
+        self.assertEqual(adapter.registry(self.ap, self.config), before)
+        values['board']['needs'][0]['text'] = 'Decided'
+        self.assertNotEqual(adapter.registry(self.ap, self.config)['registryHash'], before['registryHash'])
+
     def test_self_dispatch_and_rendering_do_not_change_the_registry(self):
         _, _, values = self.fixture()
         values['board']['rows']['17'] = {'repo': 'synthetic/widgets', 'status': 'waiting', 'updated_at': '2002-03-04T00:00:00Z'}
@@ -641,7 +650,8 @@ class PeriodicTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '증거의 버전'):
                 adapter.checkpoint_partial(self.ap, self.config, path, result_path)
             result_path.write_text(json.dumps(evidence))
-            row = {'pr': 18, 'status': 'queued'}
+            # A dispatch for a PR outside the plan widens the tracked scope: rejected.
+            row = {'pr': 18, 'repo': 'synthetic/widgets', 'status': 'queued'}
             values['dispatch']['requests']['synthetic-review'] = row
             with self.assertRaisesRegex(ValueError, '장부 변경'):
                 adapter.checkpoint_partial(self.ap, self.config, path, result_path)
@@ -650,7 +660,11 @@ class PeriodicTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '보드 변경'):
                 adapter.checkpoint_partial(self.ap, self.config, path, result_path)
             board['sha'] = 'b' * 64
-            self.assertEqual(adapter.checkpoint_partial(self.ap, self.config, path, result_path), 0)
+            # A re-review dispatched during the run for an already tracked PR is not a scope change.
+            scope = json.loads(path.read_text())['scope']
+            drifted = {**scope, 'registryHash': 'e' * 64, 'registryIndex': {'byPr': {'x#1': 'e' * 64}, 'unscoped': 'e'}}
+            with patch.object(adapter, 'registry', return_value=drifted):
+                self.assertEqual(adapter.checkpoint_partial(self.ap, self.config, path, result_path), 0)
         checkpoints = [v for k, v in calls if k == 'checkpoint']
         self.assertEqual(len(checkpoints), 1)
         merged = json.loads(Path(checkpoints[0]).read_text())
@@ -1247,8 +1261,13 @@ class PeriodicTests(unittest.TestCase):
         self.assertEqual([row['key'] for row in plan['checks']], ['synthetic/widgets#18', 'synthetic/widgets#19', 'synthetic/widgets#20'])
         self.assertEqual([row['pr_url'] for row in plan['board_findings']], current['pr_urls'])
         self.assertEqual(set(plan['prFacts']), {'synthetic/widgets#19', 'synthetic/widgets#20'})
+        # A changed decision note outside the rows is reviewed in the partial run, not in full.
+        for stale in Path(self.folder, 'system-one-evidence').glob('partial-*.json'):
+            stale.unlink()
         current = snapshot([(17, 'unchanged'), (19, 'after edit'), (20, 'added')], 'New decision')
-        self.assertEqual(gate(['periodic due'])[1]['system_one_fallback'], 'board_context_changed')
+        self.assertEqual(gate(['periodic due'])[1]['system_one_fallback'], 'partial:board,board-context')
+        path, = Path(self.folder, 'system-one-evidence').glob('partial-*.json')
+        self.assertIn('board-context', [row['kind'] for row in json.loads(path.read_text())['checks']])
 
     def test_host_facts_watch_only_registered_review_sessions(self):
         _, _, values = self.fixture()

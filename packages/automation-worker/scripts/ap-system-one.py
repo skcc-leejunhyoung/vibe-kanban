@@ -208,7 +208,10 @@ def registry(ap, config, *, schedule=None):
                       if k != 'reconcile_checks' or row.get('status') not in ('sending', 'uncertain')}
                 for key, row in records.items()}
 
-    stable.update(board={'rows': board.get('rows', {}), 'needs': board.get('needs', [])},
+    # A decision note without a PR cannot be scoped to any PR; it would force a full run
+    # (registry_changed). The partial board-context check reviews it instead.
+    needs = [row for row in board.get('needs', []) if not isinstance(row, dict) or row.get('pr')]
+    stable.update(board={'rows': board.get('rows', {}), 'needs': needs},
                   dispatch=dispatch_facts(resolved))
     if unresolved:
         stable['unresolved_dispatch'] = dispatch_facts(unresolved)
@@ -434,7 +437,11 @@ def partial_input(ap, scope, proof, reviewed_at, report):
         if not current_board or not isinstance(old_board, dict) or old_board.get('sha') != previous.get('board_snapshot_sha'):
             return None, 'missing_board_versions'
         if old_board.get('context') != current_board['context']:
-            return None, 'board_context_changed'
+            # Text outside the PR rows (decision notes, headings) changed: review it, not everything.
+            before, after = old_board.get('context'), current_board['context']
+            version = hashlib.sha256(json.dumps(['board-context', before, after]).encode()).hexdigest()
+            checks.append({'kind': 'board-context', 'key': 'board-context', 'before': before, 'after': after,
+                           'version': version})
         old_rows, new_rows = old_board.get('rows'), current_board['rows']
         if not isinstance(old_rows, dict) or set(old_rows) != {
                 pr_key(row['pr_url']) for row in previous.get('board_findings', []) if row.get('checked') is True}:
@@ -897,7 +904,9 @@ def checkpoint_partial(ap, config, input_path, result_path):
     proof = checkpoint_proof(ap)
     current_scope = registry(ap, config)
     if proof is None or proof_version(proof) != plan['proof'] or any(
-            current_scope.get(key) != value for key, value in plan['scope'].items() if key != 'ignoreWorkspaces'):
+            current_scope.get(key) != value for key, value in plan['scope'].items()
+            if key not in ('ignoreWorkspaces', 'registryHash', 'registryIndex')):
+        # Re-review dispatches during the run change the registry; the worker diffs it next time.
         raise ValueError('부분 대조 중 공식 체크포인트 또는 장부 변경')
     if (ap['evidence_problems'](result) or type(result.get('changed')) is not bool or
             result.get('fingerprint') != plan['fingerprint'] or
@@ -1250,9 +1259,11 @@ def install(ap, config, entrypoint=None):
                     '신규 리뷰 요청은 대상 PR의 읽기 전용 후보 검사로 기존 실행을 확인한다. '
                     '필요한 대상의 최신 head·리뷰·실행·queue만 다시 읽는다. 전체 목록을 재조회하지 않는다. '
                     'board 항목의 추가·수정 행은 현재 게시 상태·설명·대기 사유와 대조하고 삭제 행은 게시에서 빠졌는지 확인한다. '
+                    'board-context 항목은 게시 보드의 표 밖 문구(확인 필요 절)를 `ap board show`의 needs와 대조한다. '
                     '기존 보류·사용자 결정을 보존하고 승인·머지·전송·후보 등록·보드/장부 수정을 하지 않는다. '
-                    '새 후보 등록이나 범위 밖 증거가 필요하거나 현재 head·리뷰·큐가 입력과 달라졌으면 '
+                    '새 후보 등록이나 범위 밖 증거가 필요하거나 현재 head·리뷰가 입력과 달라졌으면 '
                     'status=error로 끝내 다음 정기 대조에서 전체 절차를 수행하게 한다. '
+                    '입력 이후 시작된 실행·queue(Autopilot 재리뷰 발송 포함)는 오류가 아니다: 현재 상태로 판단해 계속한다. '
                     '결과 JSON에는 status=ok, errors=[], changed, 입력 fingerprint, '
                     '검증한 checks의 version 목록 checked, board_mismatches, boardResolutions, autopilot_actions를 넣는다. '
                     '보드와 조치 항목은 기존 정기 대조의 형식을 사용한다. '
