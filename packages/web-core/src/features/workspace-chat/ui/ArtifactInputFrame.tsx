@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ArtifactInteraction, ArtifactResponse } from 'shared/types';
 import { ApiError, artifactsApi } from '@/shared/lib/api';
 import type { ArtifactViewState } from '@/shared/lib/artifactInputBridge';
+import { openArtifactLink } from '@/shared/lib/isolatedPreview';
 import { useArtifactAutomation } from './useArtifactAutomation';
 import {
   artifactDrafts as views,
@@ -190,6 +191,10 @@ export function ArtifactInputFrame({
         typeof event.data.message === 'string'
       ) {
         setError(event.data.message.slice(0, 500));
+        return;
+      }
+      if (event.data?.type === 'vibe:artifact:open') {
+        openArtifactLink(event.data.url);
         return;
       }
       if (
