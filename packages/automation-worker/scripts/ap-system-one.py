@@ -371,6 +371,9 @@ def board_versions(board):
             context.append(line)
     if set(versions) != {pr_key(url) for url in board['pr_urls']}:
         raise ValueError('게시 보드의 PR 행 범위가 일치하지 않음')
+    if isinstance(board.get('needs'), list):
+        # Decision notes published with stable IDs: an ID change is a context change even with identical text.
+        context.append(json.dumps([[row.get('id'), row.get('text')] for row in board['needs']], ensure_ascii=False))
     return {'sha': board['sha'], 'context': hashlib.sha256('\n'.join(context).encode()).hexdigest(), 'rows': versions}
 
 
@@ -1259,7 +1262,7 @@ def install(ap, config, entrypoint=None):
                     '신규 리뷰 요청은 대상 PR의 읽기 전용 후보 검사로 기존 실행을 확인한다. '
                     '필요한 대상의 최신 head·리뷰·실행·queue만 다시 읽는다. 전체 목록을 재조회하지 않는다. '
                     'board 항목의 추가·수정 행은 현재 게시 상태·설명·대기 사유와 대조하고 삭제 행은 게시에서 빠졌는지 확인한다. '
-                    'board-context 항목은 게시 보드의 표 밖 문구(확인 필요 절)를 `ap board show`의 needs와 대조한다. '
+                    'board-context 항목은 `ap board snapshot`의 확인 필요(needs가 있으면 그 id·원문, 없으면 body의 확인 필요 절)를 `ap board show`의 needs id·원문과 대조한다. '
                     '기존 보류·사용자 결정을 보존하고 승인·머지·전송·후보 등록·보드/장부 수정을 하지 않는다. '
                     '새 후보 등록이나 범위 밖 증거가 필요하거나 현재 head·리뷰가 입력과 달라졌으면 '
                     'status=error로 끝내 다음 정기 대조에서 전체 절차를 수행하게 한다. '

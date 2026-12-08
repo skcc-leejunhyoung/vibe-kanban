@@ -20,6 +20,18 @@ spec.loader.exec_module(adapter)
 from ap_codex_tier import validate_codex_tier
 
 
+class BoardVersionsTests(unittest.TestCase):
+    def test_published_decision_note_ids_are_part_of_the_context(self):
+        url = 'https://github.com/synthetic/widgets/pull/1'
+        body = f'## 내가 올린 PR\n\n| [widgets PR #1]({url}) | synthetic | [리뷰 대기] m4 |\n\n## 확인 필요\n\n1. same text\n'
+        board = {'body': body, 'sha': 'a' * 64, 'pr_urls': [url]}
+        plain = adapter.board_versions(board)
+        first = adapter.board_versions({**board, 'needs': [{'n': 1, 'id': 'n-1', 'text': 'same text'}]})
+        second = adapter.board_versions({**board, 'needs': [{'n': 1, 'id': 'n-2', 'text': 'same text'}]})
+        self.assertEqual(first['rows'], plain['rows'])
+        self.assertNotEqual(first['context'], second['context'])
+
+
 class CodexTierTests(unittest.TestCase):
     def test_explicit_tier_wins_over_legacy_suffix(self):
         fast = {'service_tiers': [{'id': 'priority'}]}
