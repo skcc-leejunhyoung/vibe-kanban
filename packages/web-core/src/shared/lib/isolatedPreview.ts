@@ -1,3 +1,4 @@
+import { openExternalUrl } from '@vibe/ui/lib/open-url';
 import {
   artifactInputBootstrap,
   type ArtifactInputBridge,
@@ -191,6 +192,25 @@ function installArtifactPinchZoom() {
   addEventListener('gestureend', onGesture);
 }
 
+/**
+ * Opens a link the user clicked inside an isolated preview. The sandbox may
+ * not open popups or navigate the app; its script reports the click instead.
+ * A click in the sandbox activates this window too, and opening a window
+ * consumes that activation, so a script cannot open links on its own or
+ * several per click.
+ */
+export function openArtifactLink(url: unknown): boolean {
+  if (typeof url !== 'string' || !navigator.userActivation?.isActive)
+    return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return parsed.protocol === 'https:' && openExternalUrl(parsed.href);
+}
+
 export function isolatePreviewDocument(
   doc: Document,
   svg = false,
@@ -206,7 +226,8 @@ export function isolatePreviewDocument(
   escapeKey.setAttribute('nonce', nonce);
   escapeKey.textContent = `addEventListener('keydown', e => { if (e.key === 'Escape') parent.postMessage('vibe:artifact:escape', '*'); }, true);
 addEventListener('error', e => parent.postMessage({ type: 'vibe:artifact:error', message: String(e.message || 'Resource failed to load').slice(0, 500) }, '*'), true);
-addEventListener('unhandledrejection', () => parent.postMessage({ type: 'vibe:artifact:error', message: 'An asynchronous script or dependency failed. Use Source or development server Preview.' }, '*'));`;
+addEventListener('unhandledrejection', () => parent.postMessage({ type: 'vibe:artifact:error', message: 'An asynchronous script or dependency failed. Use Source or development server Preview.' }, '*'));
+addEventListener('click', e => { const link = e.target instanceof Element ? e.target.closest('a') : null; const href = (link?.getAttribute('href') ?? link?.getAttribute('xlink:href') ?? '').trim(); if (!href || /^javascript:/i.test(href)) return; e.preventDefault(); if (href.startsWith('#')) { location.hash = href; return; } let url; try { url = new URL(href); } catch { return; } if (e.isTrusted && url.protocol === 'https:') parent.postMessage({ type: 'vibe:artifact:open', url: url.href }, '*'); }, true);`;
   doc.head.prepend(escapeKey);
   // Inline forms size themselves to their content and clip overflow, so only
   // previews that scroll get pinch zoom.
@@ -243,5 +264,5 @@ addEventListener('unhandledrejection', () => parent.postMessage({ type: 'vibe:ar
   // fractional position WebKit clips the inner frame a pixel short of this
   // wrapper, so the wrapper takes the inner canvas color whenever it is
   // opaque; otherwise that pixel shows as a hairline along the edge.
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${escape(policy)}"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%;display:block;background:var(--canvas,white)}${input && !svg ? 'html,body{overflow:clip}' : ''}</style><script nonce="${nonce}">addEventListener('message', e => { if (e.source === parent && e.data?.type === 'vibe:artifact:zoom') { const d = e.data; if ([d.deltaY, d.x, d.y].every(Number.isFinite)) document.querySelector('iframe')?.contentWindow.postMessage({ type: d.type, deltaY: d.deltaY, x: d.x, y: d.y }, '*'); return; } ${bridge} if (e.source !== document.querySelector('iframe')?.contentWindow) return; if (e.data === 'vibe:artifact:escape') parent.postMessage(e.data, '*'); else if (e.data?.type === 'vibe:artifact:error' && typeof e.data.message === 'string') parent.postMessage({ type: e.data.type, message: e.data.message.slice(0, 500) }, '*'); else if (e.data?.type === 'vibe:artifact:resize' && Number.isFinite(e.data.height)) { if (/^rgb\\(\\d{1,3}, \\d{1,3}, \\d{1,3}\\)$/.test(e.data.background)) document.documentElement.style.setProperty('--canvas', e.data.background); else document.documentElement.style.removeProperty('--canvas'); parent.postMessage({ type: e.data.type, height: Math.max(0, Math.min(10000, e.data.height)) }, '*'); } });</script><iframe title="Artifact document" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escape(inner)}"></iframe>`;
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${escape(policy)}"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%;display:block;background:var(--canvas,white)}${input && !svg ? 'html,body{overflow:clip}' : ''}</style><script nonce="${nonce}">addEventListener('message', e => { if (e.source === parent && e.data?.type === 'vibe:artifact:zoom') { const d = e.data; if ([d.deltaY, d.x, d.y].every(Number.isFinite)) document.querySelector('iframe')?.contentWindow.postMessage({ type: d.type, deltaY: d.deltaY, x: d.x, y: d.y }, '*'); return; } ${bridge} if (e.source !== document.querySelector('iframe')?.contentWindow) return; if (e.data === 'vibe:artifact:escape') parent.postMessage(e.data, '*'); else if (e.data?.type === 'vibe:artifact:error' && typeof e.data.message === 'string') parent.postMessage({ type: e.data.type, message: e.data.message.slice(0, 500) }, '*'); else if (e.data?.type === 'vibe:artifact:open' && typeof e.data.url === 'string' && e.data.url.length <= 8192 && e.data.url.startsWith('https://')) parent.postMessage({ type: e.data.type, url: e.data.url }, '*'); else if (e.data?.type === 'vibe:artifact:resize' && Number.isFinite(e.data.height)) { if (/^rgb\\(\\d{1,3}, \\d{1,3}, \\d{1,3}\\)$/.test(e.data.background)) document.documentElement.style.setProperty('--canvas', e.data.background); else document.documentElement.style.removeProperty('--canvas'); parent.postMessage({ type: e.data.type, height: Math.max(0, Math.min(10000, e.data.height)) }, '*'); } });</script><iframe title="Artifact document" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escape(inner)}"></iframe>`;
 }

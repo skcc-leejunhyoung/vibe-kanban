@@ -1971,6 +1971,16 @@ async function reconcileRoutineAutopilot(input) {
         repositories,
         terminalReviews,
         signal,
+        boardData: (noteId) => {
+          const channels = Object.values(state.artifactChannels || {}).filter(
+            (channel) =>
+              channel?.scope?.kind === 'drawer' &&
+              String(channel.scope.note_id).toLowerCase() ===
+                noteId.toLowerCase() &&
+              Array.isArray(channel.data?.rows)
+          );
+          return channels.length === 1 ? channels[0].data.rows : undefined;
+        },
         github: async (path) => {
           const response = await fetch(
             `${githubApiBase(github.config)}${path}`,

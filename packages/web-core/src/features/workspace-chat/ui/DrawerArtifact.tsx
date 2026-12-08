@@ -9,6 +9,7 @@ import type {
   ArtifactInputBridge,
   ArtifactViewState,
 } from '@/shared/lib/artifactInputBridge';
+import { openArtifactLink } from '@/shared/lib/isolatedPreview';
 import { buildArtifactPreview } from './artifact-preview';
 
 export function DrawerArtifact({
@@ -241,6 +242,8 @@ export function DrawerArtifact({
         typeof event.data.message === 'string'
       )
         setScriptError(event.data.message.slice(0, 500));
+      else if (event.data?.type === 'vibe:artifact:open')
+        openArtifactLink(event.data.url);
       // No submission, draft or action messages are accepted by this read-only view.
     };
     window.addEventListener('message', listener);

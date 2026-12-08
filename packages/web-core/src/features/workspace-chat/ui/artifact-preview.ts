@@ -129,7 +129,9 @@ export function buildArtifactPreview(
       const value = node.getAttribute(attribute);
       if (!value) continue;
       if (node.tagName === 'A' || node.tagName === 'a') {
-        if (!value.startsWith('#')) node.removeAttribute(attribute);
+        // The preview script opens https links in the browser.
+        if (!value.startsWith('#') && !/^\s*https:\/\//i.test(value))
+          node.removeAttribute(attribute);
         node.removeAttribute('target');
       } else node.setAttribute(attribute, resolve(value, path));
     }

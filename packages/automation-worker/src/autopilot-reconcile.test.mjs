@@ -116,6 +116,7 @@ function fixture() {
         complete: true,
         workspaces: h.workspaces || [],
       }),
+      boardData: (noteId) => (noteId === boardNoteId ? h.boardData : undefined),
       now: () => h.now ?? Date.now(),
       terminalReviews: h.terminalReviews,
       signal: h.signal,
@@ -252,6 +253,57 @@ test('same-head discrepancies survive stale and failed publication until the boa
   assert.deepEqual(result.boardPending, []);
   assert.equal(result.changed, false);
   assert.equal(record.baseline.fingerprint, boardOnly.fingerprint);
+});
+
+test('a board without PR tables is verified from its dashboard rows', async () => {
+  const h = fixture();
+  h.scope = { ...scope, boardNoteId, boardPrs: ['synthetic/widgets#7'] };
+  const record = {};
+  h.now = Date.parse('2002-03-06T00:00:00Z');
+  const poll = (acknowledgedAt) =>
+    reconcileAutopilot({
+      scope: h.scope,
+      record,
+      collect: h.collect,
+      persist: async () => {},
+      now: () => h.now,
+      acknowledgedAt,
+    });
+  await poll();
+  h.now += 1000;
+  const stamp = () => new Date(h.now).toISOString();
+  h.reviews = [
+    {
+      id: 20,
+      state: 'CHANGES_REQUESTED',
+      commit_id: head,
+      submitted_at: stamp(),
+      user: { login: 'synthetic-reviewer' },
+    },
+  ];
+  const {
+    boardPending: [pending],
+  } = await poll();
+  const rowSha256 = createHash('sha256').update('synthetic row').digest('hex');
+  h.scope.boardResolutions = [
+    { key: pending.key, fingerprint: pending.fingerprint, disposition: 'published', rowSha256 },
+  ];
+  h.now += 1000;
+  const acknowledgedAt = stamp();
+  h.scope.boardAcknowledgedAt = acknowledgedAt;
+  h.board = '[Dashboard](drawer-artifacts/synthetic "vibe-artifact")\n\n## 확인 필요\n\n없음';
+  const row = { pr: 7, repo: 'Synthetic/Widgets', sha: rowSha256 };
+  for (const rows of [
+    undefined,
+    [{ ...row, sha: 'c'.repeat(64) }],
+    [row, row],
+    [{ ...row, pr: '7' }],
+  ]) {
+    h.boardData = rows;
+    assert.deepEqual((await poll(acknowledgedAt)).boardPending, [pending]);
+  }
+  h.boardData = [row];
+  assert.deepEqual((await poll(acknowledgedAt)).boardPending, []);
 });
 
 test('a board hold requires reason, owner and future time and becomes due again', async () => {
