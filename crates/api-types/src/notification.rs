@@ -138,6 +138,10 @@ pub struct NotificationPayload {
     /// A Drawer note this notification points at (opens the Drawer tab).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawer_note_id: Option<Uuid>,
+    /// The agent run that sent this report, while it was still running. A
+    /// report's `source_key` is a fresh id; this is how to find its run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_process_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

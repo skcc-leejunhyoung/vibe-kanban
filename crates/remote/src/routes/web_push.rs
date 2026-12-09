@@ -66,6 +66,8 @@ struct SelfNotifyRequest {
     #[serde(default)]
     drawer_note_id: Option<Uuid>,
     #[serde(default)]
+    execution_process_id: Option<Uuid>,
+    #[serde(default)]
     intent: api_types::NotificationIntent,
     source_key: Option<String>,
     host_id: Option<Uuid>,
@@ -207,6 +209,7 @@ async fn notify_self(
             body: Some(payload.body),
             workspace_id: payload.workspace_id,
             drawer_note_id: payload.drawer_note_id,
+            execution_process_id: payload.execution_process_id,
             host_id: payload.host_id,
             remote_push_enabled: Some(
                 payload.remote_push_enabled.unwrap_or(true) && !payload.local_only,

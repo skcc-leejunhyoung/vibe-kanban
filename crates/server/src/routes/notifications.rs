@@ -30,6 +30,7 @@ pub struct SendNotificationRequest {
 
 async fn send_notification(
     State(deployment): State<DeploymentImpl>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<SendNotificationRequest>,
 ) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
     let title = request.title.trim();
@@ -40,18 +41,46 @@ async fn send_notification(
         ));
     }
     let service = deployment.container().notification_service();
-    if let Some(note_id) = request.drawer_note_id {
-        service
-            .notify_drawer_note(title, message, request.workspace_id, note_id)
-            .await?;
-    } else if request.local_only {
+    if request.local_only && request.drawer_note_id.is_none() {
         service
             .notify_local_only(title, message, request.workspace_id)
             .await;
     } else {
-        service.notify(title, message, request.workspace_id).await?;
+        let execution_id = sending_execution(&deployment, &headers).await;
+        service
+            .notify_report(
+                title,
+                message,
+                request.workspace_id,
+                request.drawer_note_id,
+                execution_id,
+            )
+            .await?;
     }
     Ok(ResponseJson(ApiResponse::success(())))
+}
+
+/// The coding-agent run of the calling agent's session (its CLI sends the
+/// session id), so a report sent mid-run names that run.
+async fn sending_execution(
+    deployment: &DeploymentImpl,
+    headers: &axum::http::HeaderMap,
+) -> Option<Uuid> {
+    let session_id = headers
+        .get(crate::middleware::agent_access::AGENT_SESSION_HEADER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    db::models::execution_process::ExecutionProcess::find_running_coding_agent_for_session(
+        &deployment.db().pool,
+        session_id,
+    )
+    .await
+    .ok()
+    .flatten()
+    .map(|process| process.id)
 }
 
 #[derive(Deserialize)]

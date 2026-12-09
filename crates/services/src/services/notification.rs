@@ -138,30 +138,26 @@ impl NotificationService {
         message: &str,
         workspace_id: Option<Uuid>,
     ) -> Result<(), sqlx::Error> {
-        self.dispatch(
-            title,
-            message,
-            workspace_id,
-            None,
-            NotificationIntent::UserReport,
-            Uuid::new_v4().to_string(),
-            false,
-        )
-        .await
+        self.notify_report(title, message, workspace_id, None, None)
+            .await
     }
 
-    pub async fn notify_drawer_note(
+    /// A user report, optionally opening a Drawer note and naming the agent
+    /// run that sent it (its `source_key` is a fresh id, never that run's).
+    pub async fn notify_report(
         &self,
         title: &str,
         message: &str,
         workspace_id: Option<Uuid>,
-        note_id: Uuid,
+        note_id: Option<Uuid>,
+        execution_id: Option<Uuid>,
     ) -> Result<(), sqlx::Error> {
         self.dispatch(
             title,
             message,
             workspace_id,
-            Some(note_id),
+            note_id,
+            execution_id,
             NotificationIntent::UserReport,
             Uuid::new_v4().to_string(),
             false,
@@ -183,6 +179,7 @@ impl NotificationService {
                 message,
                 Some(workspace_id),
                 None,
+                None,
                 NotificationIntent::RawEvent,
                 source_key,
                 local_only,
@@ -200,6 +197,7 @@ impl NotificationService {
         message: &str,
         workspace_id: Option<Uuid>,
         note_id: Option<Uuid>,
+        execution_id: Option<Uuid>,
         intent: NotificationIntent,
         source_key: String,
         local_only: bool,
@@ -223,7 +221,7 @@ impl NotificationService {
                 None => false,
             };
         let config = self.config.read().await.notifications.clone();
-        let payload = json!({"title":title,"body":message,"workspace_id":workspace_id,"drawer_note_id":note_id,"intent":intent,"autopilot":autopilot,"source_key":source_key,"remote_push_enabled":config.push_enabled&&!local_only,"owner_user_id":owner,"local_only":local_only});
+        let payload = json!({"title":title,"body":message,"workspace_id":workspace_id,"drawer_note_id":note_id,"execution_process_id":execution_id,"intent":intent,"autopilot":autopilot,"source_key":source_key,"remote_push_enabled":config.push_enabled&&!local_only,"owner_user_id":owner,"local_only":local_only});
         sqlx::query(
             "INSERT OR IGNORE INTO notification_dispatch_outbox(source_key,payload) VALUES(?,?)",
         )
@@ -1173,8 +1171,15 @@ mod tests {
             serde_json::from_str::<Value>(&local_payload).unwrap()["remote_push_enabled"],
             false
         );
+        let reporting_run = Uuid::new_v4();
         service
-            .notify("User report", "Synthetic report", None)
+            .notify_report(
+                "User report",
+                "Synthetic report",
+                None,
+                None,
+                Some(reporting_run),
+            )
             .await
             .unwrap();
         assert_eq!(notifier.0.load(Ordering::SeqCst), 1);
@@ -1191,11 +1196,10 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(payloads.len(), 5);
-        assert!(
-            payloads
-                .iter()
-                .any(|p| serde_json::from_str::<Value>(p).unwrap()["intent"] == "user_report")
-        );
+        assert!(payloads.iter().any(|p| {
+            let p = serde_json::from_str::<Value>(p).unwrap();
+            p["intent"] == "user_report" && p["execution_process_id"] == json!(reporting_run)
+        }));
         // An unavailable target is retained for retry without blocking later alerts.
         // The signed-in standalone path also has to display accepted rows locally.
         use axum::{

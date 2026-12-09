@@ -184,7 +184,12 @@ autopilot?: boolean | null, host_id?: string | null,
 /**
  * A Drawer note this notification points at (opens the Drawer tab).
  */
-drawer_note_id?: string | null, pull_request_url?: string | null, pull_request_number?: number | null, comment_url?: string | null, actor_name?: string | null, };
+drawer_note_id?: string | null,
+/**
+ * The agent run that sent this report, while it was still running. A
+ * report's `source_key` is a fresh id; this is how to find its run.
+ */
+execution_process_id?: string | null, pull_request_url?: string | null, pull_request_number?: number | null, comment_url?: string | null, actor_name?: string | null, };
 
 export type NotificationType = "issue_comment_added" | "issue_status_changed" | "issue_assignee_changed" | "issue_priority_changed" | "issue_unassigned" | "issue_comment_reaction" | "issue_deleted" | "issue_title_changed" | "issue_description_changed" | "issue_review_requested" | "workspace_task_completed" | "pull_request_comment_added";
 
