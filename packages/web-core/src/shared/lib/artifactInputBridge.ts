@@ -155,7 +155,9 @@ export function installArtifactInput(
       .forEach(updateDisabled);
     // A password field cannot opt itself into the ordinary input path.
     fields().forEach((element) => {
-      updateDisabled(element);
+      // Only registered form fields follow the editable state; search boxes
+      // and filters of read-only dashboards stay usable.
+      if (element.closest('form[data-vibe-form]')) updateDisabled(element);
       if (
         element.type === 'password' ||
         /password|one-time-code|cc-/i.test(element.autocomplete)
