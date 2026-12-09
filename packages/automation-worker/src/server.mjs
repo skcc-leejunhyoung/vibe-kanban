@@ -141,7 +141,7 @@ const MAX_LOGS = 500;
 const HOUR_MS = 3600000;
 // Cap request bodies so an authenticated client can't exhaust memory with one
 // giant POST (the only writes are connector/rule edits, which stay tiny).
-const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_BODY_BYTES = 4 * 1024 * 1024; // fits 1 MB artifact data plus event envelope
 // Rules run as trusted code (node:vm is NOT a security sandbox), so ADMIN_TOKEN
 // is the real access control. There is no unauthenticated mode: a tokenless
 // server would let any local webpage (CSRF) create and run a rule, i.e. execute

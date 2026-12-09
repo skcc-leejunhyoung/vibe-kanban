@@ -346,7 +346,7 @@ test("schema rejects secrets, unsupported keywords, bad scalar types and excessi
   for (const schema of [
     { type: "object", properties: { password: { type: "string" } } },
     { type: "string", pattern: ".*" },
-    { type: "array", items: empty, maxItems: 201 },
+    { type: "array", items: empty, maxItems: 10001 },
   ]) {
     assert.throws(() => validateArtifactSchema(schema, undefined, 0, true));
   }
@@ -355,9 +355,14 @@ test("schema rejects secrets, unsupported keywords, bad scalar types and excessi
     () =>
       validateArtifactSchema(
         { type: "array", items: { type: "string", maxLength: 16000 } },
-        ["x".repeat(16000), "x".repeat(16000), "x".repeat(16000)],
+        Array(66).fill("x".repeat(16000)),
       ),
     /large/,
+  );
+  // 1 MB data limit: a board of ~100 KB (rows + full decision notes) fits.
+  validateArtifactSchema(
+    { type: "array", maxItems: 1000, items: { type: "string", maxLength: 16000 } },
+    Array(7).fill("x".repeat(16000)),
   );
   validateArtifactSchema(
     {

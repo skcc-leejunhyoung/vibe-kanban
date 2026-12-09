@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
-const MAX_BYTES = 32768;
+const MAX_BYTES = 1024 * 1024; // published dashboard data (1 MB)
 const own = (object, key) => Object.hasOwn(object, key);
 const hash = (value) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -159,7 +159,7 @@ export function validateArtifactSchema(
       break;
     case "array": {
       const max = schema.maxItems ?? 100;
-      if (!Number.isInteger(max) || max < 0 || max > 200)
+      if (!Number.isInteger(max) || max < 0 || max > 10000)
         fail("Invalid array limit");
       validateArtifactSchema(schema.items, undefined, depth + 1, true);
       if (!checkOnly) {

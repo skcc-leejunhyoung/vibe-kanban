@@ -105,7 +105,7 @@ pub(super) async fn artifact_channel<T: DeserializeOwned>(
     let status = response.status();
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-        if body.len() + chunk.len() > 128 * 1024 {
+        if body.len() + chunk.len() > 4 * 1024 * 1024 {
             return Err(unavailable());
         }
         body.extend_from_slice(&chunk);
