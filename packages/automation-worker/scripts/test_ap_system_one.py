@@ -683,6 +683,29 @@ class PeriodicTests(unittest.TestCase):
         self.assertEqual(merged['agentReviewedAt'], '2020-01-01T00:00:00+00:00')
         self.assertEqual(merged['acknowledgedFingerprint'], fingerprint)
 
+    def test_partial_rebases_board_edited_mid_run_keeping_unchecked_versions(self):
+        a, b = 'https://github.com/synthetic/widgets/pull/1', 'https://github.com/synthetic/widgets/pull/2'
+        def snapshot(row_a, row_b, context='## Board'):
+            body = f'{context}\n| [w#1]({a}) | {row_a} |\n| [w#2]({b}) | {row_b} |\n'
+            return {'sha': hashlib.sha256(body.encode()).hexdigest(), 'pr_urls': [a, b], 'body': body}
+        old = snapshot('리뷰 중', '대기')
+        versions = adapter.board_versions(old)
+        plan = {'board_snapshot_sha': old['sha'], 'boardVersions': versions,
+                'prFacts': {'synthetic/widgets#1': {'head': 'a' * 40}}}
+        board = snapshot('승인', '머지됨', context='## Board changed')
+        ap = {'board_snapshot': lambda: board}
+        rebased = adapter.rebased_board(ap, plan)
+        current = adapter.board_versions(board)
+        self.assertEqual(rebased['board_snapshot_sha'], board['sha'])
+        rows = rebased['boardVersions']['rows']
+        self.assertEqual(rows['synthetic/widgets#1'], current['rows']['synthetic/widgets#1'])
+        # Unchecked row and context keep the old versions: the next run sees them as changed.
+        self.assertEqual(rows['synthetic/widgets#2'], versions['rows']['synthetic/widgets#2'])
+        self.assertEqual(rebased['boardVersions']['context'], versions['context'])
+        board = {**board, 'pr_urls': [a], 'body': f'## Board\n| [w#1]({a}) | 승인 |\n'}
+        self.assertEqual(adapter.rebased_board(ap, plan), {})
+        self.assertEqual(adapter.rebased_board(ap, {**plan, 'boardVersions': None}), {})
+
     def test_full_checkpoint_binds_matching_observations_and_preserves_unbound_success(self):
         gate, calls, values = self.fixture(prompt=True, entrypoint=['/synthetic/adapter.py'])
         task = {'id': 'synthetic-task', 'session': 'synthetic-session', 'exec': 'synthetic-execution', 'status': 'started',

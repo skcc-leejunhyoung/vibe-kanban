@@ -894,6 +894,25 @@ def checkpoint_full(ap, config, result_path, plan=None, *, board_only=False):
     return write_checkpoint(ap, config, 'reconcile-board-' if board_only else 'reconcile-full-', evidence, task)
 
 
+def rebased_board(ap, plan):
+    """Board edited during the partial run (same PR rows): bind the current SHA.
+
+    Only the rows this run checked take their current versions; other rows and the
+    context keep the plan's versions, so the next run still reviews what changed."""
+    before = plan.get('boardVersions')
+    try:
+        board = ap['board_snapshot']()
+        current = board_versions(board) if board['sha'] != plan['board_snapshot_sha'] else None
+    except (KeyError, ValueError, TypeError):
+        return {}
+    if (not current or not isinstance(before, dict) or before.get('sha') != plan['board_snapshot_sha']
+            or not isinstance(before.get('rows'), dict) or set(before['rows']) != set(current['rows'])):
+        return {}
+    checked = set(plan['prFacts'])
+    rows = {key: current['rows'][key] if key in checked else version for key, version in before['rows'].items()}
+    return {'board_snapshot_sha': current['sha'], 'boardVersions': {**before, 'sha': current['sha'], 'rows': rows}}
+
+
 def checkpoint_partial(ap, config, input_path, result_path):
     with open(input_path) as stream:
         plan = json.load(stream)
@@ -933,6 +952,7 @@ def checkpoint_partial(ap, config, input_path, result_path):
                 'boardVersions': plan.get('boardVersions'),
                 'board_mismatches': plan['board_mismatches'] + result['board_mismatches'],
                 'boardResolutions': plan['boardResolutions'] + result['boardResolutions']}
+    evidence.update(rebased_board(ap, plan))
     ap['verify_board_coverage'](evidence, {})
     return write_checkpoint(ap, config, 'reconcile-partial-', evidence, task)
 
@@ -1264,9 +1284,9 @@ def install(ap, config, entrypoint=None):
                     'board 항목의 추가·수정 행은 현재 게시 상태·설명·대기 사유와 대조하고 삭제 행은 게시에서 빠졌는지 확인한다. '
                     'board-context 항목은 `ap board snapshot`의 확인 필요(needs가 있으면 그 id·원문, 없으면 body의 확인 필요 절)를 `ap board show`의 needs id·원문과 대조한다. '
                     '기존 보류·사용자 결정을 보존하고 승인·머지·전송·후보 등록·보드/장부 수정을 하지 않는다. '
-                    '새 후보 등록이나 범위 밖 증거가 필요하거나 현재 head·리뷰가 입력과 달라졌으면 '
+                    '새 후보 등록이나 범위 밖 증거가 필요하거나 현재 head가 입력과 달라졌으면 '
                     'status=error로 끝내 다음 정기 대조에서 전체 절차를 수행하게 한다. '
-                    '입력 이후 시작된 실행·queue(Autopilot 재리뷰 발송 포함)는 오류가 아니다: 현재 상태로 판단해 계속한다. '
+                    '입력 이후 시작된 실행·queue(Autopilot 재리뷰 발송 포함)와 같은 head에 새로 달린 리뷰, 실행 중 보드 게시 변경은 오류가 아니다: 현재 상태로 판단해 계속한다. '
                     '결과 JSON에는 status=ok, errors=[], changed, 입력 fingerprint, '
                     '검증한 checks의 version 목록 checked, board_mismatches, boardResolutions, autopilot_actions를 넣는다. '
                     '보드와 조치 항목은 기존 정기 대조의 형식을 사용한다. '
