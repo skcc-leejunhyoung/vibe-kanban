@@ -122,7 +122,7 @@ impl ArtifactInputSchema {
                 );
             }
             Self::Array { items, max_items } => {
-                ensure!(*max_items <= 200, "Array limit is too large");
+                ensure!(*max_items <= 10000, "Array limit is too large");
                 items.check(depth + 1)?;
             }
             Self::Boolean => {}
