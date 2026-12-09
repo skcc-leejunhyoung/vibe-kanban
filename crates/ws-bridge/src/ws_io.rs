@@ -21,8 +21,8 @@ pub enum WsIoReadMessage {
 pub struct WsMessageStreamIo<S, M, FRead, FWrite> {
     ws: S,
     read_buf: BytesMut,
-    /// When true, a previous start_send completed but flush is still pending.
-    flushing: bool,
+    /// Length of a buffer already sent whose flush is still pending.
+    in_flight: Option<usize>,
     read_message: FRead,
     write_message: FWrite,
     _message: PhantomData<fn() -> M>,
@@ -33,7 +33,7 @@ impl<S, M, FRead, FWrite> WsMessageStreamIo<S, M, FRead, FWrite> {
         Self {
             ws,
             read_buf: BytesMut::new(),
-            flushing: false,
+            in_flight: None,
             read_message,
             write_message,
             _message: PhantomData,
@@ -93,28 +93,29 @@ where
             return Poll::Ready(Ok(0));
         }
 
+        // A retry after Pending may pass a longer buffer (Framed appends the
+        // next yamux frames), so report only the bytes already sent. Reporting
+        // the retry's length dropped the appended bytes, desynced the yamux
+        // stream and stalled relay responses on slow links.
         let this = self.as_mut().get_mut();
-        if !this.flushing {
+        if this.in_flight.is_none() {
             ready!(Pin::new(&mut this.ws).poll_ready(cx))
                 .map_err(|error| io::Error::other(error.to_string()))?;
             Pin::new(&mut this.ws)
                 .start_send((this.write_message)(buf.to_vec()))
                 .map_err(|error| io::Error::other(error.to_string()))?;
-            this.flushing = true;
+            this.in_flight = Some(buf.len());
         }
 
         ready!(Pin::new(&mut this.ws).poll_flush(cx))
             .map_err(|error| io::Error::other(error.to_string()))?;
-        this.flushing = false;
-
-        Poll::Ready(Ok(buf.len()))
+        Poll::Ready(Ok(this.in_flight.take().unwrap_or_default()))
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
         ready!(Pin::new(&mut this.ws).poll_flush(cx))
             .map_err(|error| io::Error::other(error.to_string()))?;
-        this.flushing = false;
         Poll::Ready(Ok(()))
     }
 
@@ -122,7 +123,6 @@ where
         let this = self.as_mut().get_mut();
         ready!(Pin::new(&mut this.ws).poll_close(cx))
             .map_err(|error| io::Error::other(error.to_string()))?;
-        this.flushing = false;
         Poll::Ready(Ok(()))
     }
 }
@@ -207,5 +207,84 @@ pub fn tungstenite_to_axum(msg: tungstenite::Message) -> AxumWsMessage {
             }))
         }
         tungstenite::Message::Frame(_) => AxumWsMessage::Binary(vec![].into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::Waker;
+
+    use tokio::io::AsyncWrite;
+
+    use super::*;
+
+    /// A message sink whose first flush is still in progress.
+    #[derive(Default)]
+    struct SlowSink {
+        sent: Vec<u8>,
+        flushes: usize,
+    }
+
+    impl Sink<Vec<u8>> for SlowSink {
+        type Error = io::Error;
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn start_send(mut self: Pin<&mut Self>, item: Vec<u8>) -> io::Result<()> {
+            self.sent.extend(item);
+            Ok(())
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.flushes += 1;
+            if self.flushes == 1 {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl Stream for SlowSink {
+        type Item = io::Result<Vec<u8>>;
+        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Pending
+        }
+    }
+
+    /// A writer may hand back a longer buffer after Pending (tokio-util's
+    /// Framed appends the next yamux frames); every reported byte must be sent.
+    #[test]
+    fn bytes_reported_written_are_all_sent_across_a_slow_flush() {
+        let mut io = WsMessageStreamIo::new(
+            SlowSink::default(),
+            WsIoReadMessage::Data as fn(Vec<u8>) -> WsIoReadMessage,
+            std::convert::identity as fn(Vec<u8>) -> Vec<u8>,
+        );
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut written = 0;
+        let data = b"frame-one|frame-two";
+        for len in [10, data.len()] {
+            loop {
+                match Pin::new(&mut io).poll_write(&mut cx, &data[written..len]) {
+                    Poll::Ready(Ok(n)) => {
+                        written += n;
+                        break;
+                    }
+                    Poll::Ready(Err(error)) => panic!("{error}"),
+                    Poll::Pending if len == 10 => break,
+                    Poll::Pending => {}
+                }
+            }
+        }
+        while written < data.len() {
+            if let Poll::Ready(n) = Pin::new(&mut io).poll_write(&mut cx, &data[written..]) {
+                written += n.unwrap();
+            }
+        }
+        while Pin::new(&mut io).poll_flush(&mut cx).is_pending() {}
+        assert_eq!(io.ws.sent, data);
     }
 }
