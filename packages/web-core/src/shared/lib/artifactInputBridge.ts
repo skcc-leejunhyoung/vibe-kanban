@@ -157,7 +157,8 @@ export function installArtifactInput(
     fields().forEach((element) => {
       // Only registered form fields follow the editable state; search boxes
       // and filters of read-only dashboards stay usable.
-      if (element.closest('form[data-vibe-form]')) updateDisabled(element);
+      // element.form also covers fields attached with form="id".
+      if (element.form?.matches('[data-vibe-form]')) updateDisabled(element);
       if (
         element.type === 'password' ||
         /password|one-time-code|cc-/i.test(element.autocomplete)
