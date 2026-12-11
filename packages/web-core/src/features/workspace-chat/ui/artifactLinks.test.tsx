@@ -319,8 +319,7 @@ describe.each(locations)('%s', (_, location) => {
     await post({ ...key, key: 1 });
     expect(dispatchEvent).not.toHaveBeenCalled();
     await post({ ...key, metaKey: true, shiftKey: 'yes' });
-    expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith({
-      type: 'keydown',
+    const init = {
       key: 'k',
       code: 'KeyK',
       ctrlKey: false,
@@ -330,6 +329,11 @@ describe.each(locations)('%s', (_, location) => {
       repeat: false,
       bubbles: true,
       cancelable: true,
-    });
+    };
+    // A key-up follows so the app does not keep the key held.
+    expect(dispatchEvent.mock.calls).toEqual([
+      [{ type: 'keydown', ...init }],
+      [{ type: 'keyup', ...init }],
+    ]);
   });
 });

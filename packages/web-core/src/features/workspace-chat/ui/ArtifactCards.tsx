@@ -969,10 +969,12 @@ function ArtifactTile({
         );
       case 'frame':
         // Half-scale page thumbnail that never scrolls; the overlay keeps
-        // wheel and pointer events out of the frame in every browser.
+        // wheel and pointer events out of the frame in every browser, and
+        // Tab skips it, since keys in it would reach nothing.
         return preview ? (
           <div className="relative h-[320px] overflow-hidden">
             <iframe
+              tabIndex={-1}
               className="h-[640px] w-[200%] origin-top-left scale-50 border-0"
               title={artifact.name}
               sandbox="allow-scripts"

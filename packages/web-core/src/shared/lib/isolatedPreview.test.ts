@@ -541,43 +541,57 @@ describe('artifact keys', () => {
     ctrlKey: false,
     metaKey: false,
     altKey: false,
+    shiftKey: false,
     editable: false,
     composing: false,
     defaultPrevented: false,
   };
 
   it('passes shortcuts on but keeps typing, artifact-handled keys and keys that act on the artifact', () => {
-    const cases: [Partial<typeof base>, boolean][] = [
+    type Case = [Partial<typeof base>, boolean];
+    const cases: Case[] = [
       [{}, true],
       [{ key: 'Escape' }, true],
       [{ key: '?' }, true],
       [{ key: 'k', editable: true }, false],
+      [{ key: 'k', altKey: true, editable: true }, false],
       [{ key: 'Escape', editable: true }, true],
       [{ key: 'k', metaKey: true, editable: true }, true],
       [{ key: 'k', ctrlKey: true, editable: true }, true],
-      ...['a', 'c', 'v', 'x', 'z', 'Z', 'y'].map(
-        (key): [Partial<typeof base>, boolean] => [
-          { key, metaKey: true, editable: true },
-          false,
-        ]
+      [{ key: 'Tab', ctrlKey: true, editable: true }, true],
+      [{ key: 'a', metaKey: true, shiftKey: true }, true],
+      [{ key: 'A', metaKey: true, shiftKey: true, editable: true }, true],
+      // Clipboard, undo and select-all act on the artifact, field or not.
+      ...['a', 'c', 'v', 'x', 'z', 'Z', 'y'].flatMap((key): Case[] => [
+        [{ key, metaKey: true, editable: true }, false],
+        [{ key, ctrlKey: true }, false],
+      ]),
+      [{ key: 'z', metaKey: true, shiftKey: true }, false],
+      [{ key: 'v', metaKey: true, shiftKey: true, editable: true }, false],
+      // So does page zoom.
+      ...['=', '+', '-', '0'].map(
+        (key): Case => [{ key, metaKey: true }, false]
       ),
-      [{ key: 'Enter', metaKey: true, editable: true }, false],
-      [{ key: 'Backspace', metaKey: true, editable: true }, false],
-      ...[
-        'Tab',
-        'Enter',
-        ' ',
-        'ArrowDown',
-        'ArrowLeft',
-        'PageDown',
-        'Home',
-        'End',
-      ].map((key): [Partial<typeof base>, boolean] => [{ key }, false]),
-      [{ key: 'Enter', metaKey: true }, true],
+      // Enter and Space press a focused button even with a modifier.
+      ...['Enter', ' '].flatMap((key): Case[] => [
+        [{ key }, false],
+        [{ key, metaKey: true }, false],
+        [{ key, ctrlKey: true, editable: true }, false],
+      ]),
+      ...['Backspace', 'Delete', 'ArrowLeft', 'Home', 'PageDown'].map(
+        (key): Case => [{ key, metaKey: true, editable: true }, false]
+      ),
+      ...['Tab', 'ArrowDown', 'ArrowLeft', 'PageDown', 'Home', 'End'].map(
+        (key): Case => [{ key }, false]
+      ),
+      [{ key: 'Tab', ctrlKey: true }, true],
+      [{ key: 'Meta', metaKey: true }, false],
+      [{ key: 'Control', ctrlKey: true, editable: true }, false],
+      [{ key: 'Shift', shiftKey: true }, false],
       [{ key: 'ArrowDown', altKey: true }, true],
       [{ key: '/', defaultPrevented: true }, false],
       [{ key: 'Escape', composing: true, editable: true }, false],
-      [{ key: 'Enter', composing: true }, false],
+      [{ key: 'k', metaKey: true, composing: true, editable: true }, false],
     ];
     for (const [change, expected] of cases)
       expect([
@@ -603,6 +617,8 @@ describe('artifact keys', () => {
       options: {
         isTrusted?: boolean;
         target?: object;
+        path?: object[];
+        keyCode?: number;
         handle?: (event: { defaultPrevented: boolean }) => void;
       } = {}
     ) => {
@@ -617,10 +633,11 @@ describe('artifact keys', () => {
           _shiftKey: false,
           repeat: false,
           isComposing: false,
-          keyCode: 0,
+          keyCode: options.keyCode ?? 0,
           defaultPrevented: false,
           isTrusted: options.isTrusted ?? true,
           target: options.target ?? {},
+          composedPath: () => options.path ?? [options.target ?? {}],
         }
       );
       keydown(event);
@@ -660,6 +677,10 @@ describe('artifact keys', () => {
       });
       press('g', { isTrusted: false });
       press('g', { target: new globals.HTMLInputElement() });
+      // A field inside a web component, seen from here as its host element.
+      press('g', { target: {}, path: [new globals.HTMLInputElement(), {}] });
+      // Safari ends a composition before the keydown that commits it.
+      press('Escape', { target: new globals.HTMLInputElement(), keyCode: 229 });
       expect(post).not.toHaveBeenCalled();
       press('Escape', { target: new globals.HTMLInputElement() });
       expect(post).toHaveBeenCalledOnce();
@@ -760,14 +781,18 @@ describe('artifact keys', () => {
     ).toBe(false);
     expect(frame.dispatchEvent).not.toHaveBeenCalled();
     expect(forwardArtifactKey(message(contentWindow), frame)).toBe(true);
-    expect(frame.dispatchEvent).toHaveBeenCalledExactlyOnceWith(
+    // The real key-up stays in the artifact, so the app gets one right away.
+    expect(
+      vi.mocked(frame.dispatchEvent).mock.calls.map(([event]) => event)
+    ).toEqual([
       expect.objectContaining({
         type: 'keydown',
         key: 'Escape',
         bubbles: true,
         cancelable: true,
-      })
-    );
+      }),
+      expect.objectContaining({ type: 'keyup', key: 'Escape', bubbles: true }),
+    ]);
     vi.unstubAllGlobals();
   });
 });

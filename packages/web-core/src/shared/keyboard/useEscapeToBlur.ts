@@ -22,11 +22,8 @@ export function blurFocusedElementOnEscape(
     return;
   }
 
-  // In the split-screen parent, the active iframe represents the pane itself.
-  // Keep that focus so pane-level keyboard navigation continues to work; the
-  // embedded document handles Escape for controls focused inside the pane.
-  if (activeElement.tagName === 'IFRAME') return;
-
+  // An artifact frame reports Escape here (see `forwardArtifactKey`); blurring
+  // it moves focus back to this document, like any other focused control.
   if ('blur' in activeElement && typeof activeElement.blur === 'function') {
     activeElement.blur();
     // The first Escape belongs to focus dismissal. Downstream panel handlers

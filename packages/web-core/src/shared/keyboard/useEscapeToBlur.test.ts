@@ -81,13 +81,13 @@ describe('blurFocusedElementOnEscape', () => {
     expect(event.preventDefault).not.toHaveBeenCalled();
   });
 
-  it('keeps the split pane iframe focused', () => {
+  it('takes focus back from an artifact frame before anything closes', () => {
     const iframe = focusableElement('IFRAME');
     const event = keyEvent('Escape');
 
     blurFocusedElementOnEscape(event, iframe);
 
-    expect(iframe.blur).not.toHaveBeenCalled();
-    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(iframe.blur).toHaveBeenCalledOnce();
+    expect(event.preventDefault).toHaveBeenCalledOnce();
   });
 });

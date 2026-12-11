@@ -193,32 +193,50 @@ function installArtifactPinchZoom() {
 }
 
 /**
- * Whether a key pressed in an artifact goes on to the app's shortcuts. In a
- * field only Escape and Cmd/Ctrl shortcuts other than editing ones go; keys
- * that act on the artifact itself (focus, activation, scrolling) go only as a
- * Cmd/Ctrl/Alt chord. A key the artifact handled or an IME composition never
- * goes. Serialized into the sandbox; keep it self-contained.
+ * Whether a key pressed in an artifact goes on to the app's shortcuts. A bare
+ * modifier is no shortcut. The browser has already acted on the key inside
+ * the artifact, so keys with an effect there stay: Enter and Space (they
+ * press a focused button even with Cmd or Ctrl), the clipboard, undo and
+ * select-all commands, page zoom, and, without a Cmd/Ctrl/Alt chord, focus
+ * and scroll keys. In a field only Escape and Cmd/Ctrl shortcuts go, minus
+ * the caret and deletion ones, so Cmd+Enter in a field never sends the chat,
+ * as in the app's own fields. A key the artifact handled or an IME
+ * composition never goes. Serialized into the sandbox; keep it
+ * self-contained.
  */
 export function shouldForwardArtifactKey(key: {
   key: string;
   ctrlKey: boolean;
   metaKey: boolean;
   altKey: boolean;
+  shiftKey: boolean;
   editable: boolean;
   composing: boolean;
   defaultPrevented: boolean;
 }): boolean {
-  if (key.defaultPrevented || key.composing) return false;
+  if (
+    key.defaultPrevented ||
+    key.composing ||
+    /^(Enter| |Shift|Control|Alt|AltGraph|Meta|CapsLock)$/.test(key.key)
+  )
+    return false;
   const command = key.ctrlKey || key.metaKey;
+  if (
+    command &&
+    (/^[=+\-0]$/.test(key.key) ||
+      (key.shiftKey ? /^[vz]$/i : /^[acvxyz]$/i).test(key.key))
+  )
+    return false;
   if (key.editable)
     return (
       key.key === 'Escape' ||
-      (command && key.key.length === 1 && !/[acvxyz]/i.test(key.key))
+      (command &&
+        !/^(Backspace|Delete|Arrow\w+|Home|End|PageUp|PageDown)$/.test(key.key))
     );
   return (
     command ||
     key.altKey ||
-    !/^(Tab|Enter| |Arrow\w+|PageUp|PageDown|Home|End)$/.test(key.key)
+    !/^(Tab|Arrow\w+|PageUp|PageDown|Home|End)$/.test(key.key)
   );
 }
 
@@ -259,7 +277,8 @@ function installArtifactKeyForward(
       shiftKey: shiftKey(event),
       repeat: event.repeat,
     };
-    const target = event.target;
+    // A field inside a web component reports its host as the target here.
+    const target = event.composedPath()[0];
     const editable =
       target instanceof HTMLElement &&
       (target.isContentEditable ||
@@ -286,7 +305,10 @@ function installArtifactKeyForward(
 
 /**
  * Replays a key the artifact reported on its frame, so app shortcuts see it
- * as they would with the frame itself focused.
+ * as they would with the frame itself focused. The real key-up stays in the
+ * artifact, so a key-up follows at once: react-hotkeys-hook counts a key as
+ * held until it sees one, and a held `w` would turn a later bare Control into
+ * mod+w.
  */
 export function forwardArtifactKey(
   event: MessageEvent,
@@ -301,19 +323,20 @@ export function forwardArtifactKey(
     typeof data.code !== 'string'
   )
     return false;
-  frame.dispatchEvent(
-    new KeyboardEvent('keydown', {
-      key: data.key,
-      code: data.code,
-      ctrlKey: data.ctrlKey === true,
-      metaKey: data.metaKey === true,
-      altKey: data.altKey === true,
-      shiftKey: data.shiftKey === true,
-      repeat: data.repeat === true,
-      bubbles: true,
-      cancelable: true,
-    })
-  );
+  for (const type of ['keydown', 'keyup'])
+    frame.dispatchEvent(
+      new KeyboardEvent(type, {
+        key: data.key,
+        code: data.code,
+        ctrlKey: data.ctrlKey === true,
+        metaKey: data.metaKey === true,
+        altKey: data.altKey === true,
+        shiftKey: data.shiftKey === true,
+        repeat: data.repeat === true,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
   return true;
 }
 
