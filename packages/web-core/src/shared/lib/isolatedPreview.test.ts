@@ -2,8 +2,10 @@ import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ARTIFACT_CSP,
+  forwardArtifactKey,
   isolatePreviewDocument,
   openArtifactLink,
+  shouldForwardArtifactKey,
 } from './isolatedPreview';
 
 function preview(interactive = true, svg = false) {
@@ -54,7 +56,7 @@ function preview(interactive = true, svg = false) {
     pinchNonce: nodes.find((node) => node.textContent.includes('gesturestart'))
       ?.attributes.nonce,
     nonce: html.match(/'nonce-([^']+)'/)?.[1],
-    guard: nodes.find((node) => node.textContent.includes("'keydown'"))!
+    guard: nodes.find((node) => node.textContent.includes("'click'"))!
       .textContent,
   };
 }
@@ -502,6 +504,274 @@ describe('interactive artifact layout', () => {
   });
 });
 
+// What the guard script reads from its document besides its listeners.
+function guardGlobals() {
+  class FakeKeyboardEvent {}
+  for (const name of [
+    'key',
+    'code',
+    'ctrlKey',
+    'metaKey',
+    'altKey',
+    'shiftKey',
+  ])
+    Object.defineProperty(FakeKeyboardEvent.prototype, name, {
+      configurable: true,
+      get(this: Record<string, unknown>) {
+        return this[`_${name}`];
+      },
+    });
+  class FakeHTMLElement {}
+  class FakeInput extends FakeHTMLElement {}
+  const timers: (() => void)[] = [];
+  return {
+    document: { currentScript: { remove: vi.fn() } },
+    window: {},
+    setTimeout: (callback: () => void) => timers.push(callback),
+    KeyboardEvent: FakeKeyboardEvent,
+    HTMLElement: FakeHTMLElement,
+    HTMLInputElement: FakeInput,
+    timers,
+  };
+}
+
+describe('artifact keys', () => {
+  const base = {
+    key: 'k',
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    editable: false,
+    composing: false,
+    defaultPrevented: false,
+  };
+
+  it('passes shortcuts on but keeps typing, artifact-handled keys and keys that act on the artifact', () => {
+    const cases: [Partial<typeof base>, boolean][] = [
+      [{}, true],
+      [{ key: 'Escape' }, true],
+      [{ key: '?' }, true],
+      [{ key: 'k', editable: true }, false],
+      [{ key: 'Escape', editable: true }, true],
+      [{ key: 'k', metaKey: true, editable: true }, true],
+      [{ key: 'k', ctrlKey: true, editable: true }, true],
+      ...['a', 'c', 'v', 'x', 'z', 'Z', 'y'].map(
+        (key): [Partial<typeof base>, boolean] => [
+          { key, metaKey: true, editable: true },
+          false,
+        ]
+      ),
+      [{ key: 'Enter', metaKey: true, editable: true }, false],
+      [{ key: 'Backspace', metaKey: true, editable: true }, false],
+      ...[
+        'Tab',
+        'Enter',
+        ' ',
+        'ArrowDown',
+        'ArrowLeft',
+        'PageDown',
+        'Home',
+        'End',
+      ].map((key): [Partial<typeof base>, boolean] => [{ key }, false]),
+      [{ key: 'Enter', metaKey: true }, true],
+      [{ key: 'ArrowDown', altKey: true }, true],
+      [{ key: '/', defaultPrevented: true }, false],
+      [{ key: 'Escape', composing: true, editable: true }, false],
+      [{ key: 'Enter', composing: true }, false],
+    ];
+    for (const [change, expected] of cases)
+      expect([
+        change,
+        shouldForwardArtifactKey({ ...base, ...change }),
+      ]).toEqual([change, expected]);
+  });
+
+  function keyFrame(svg = false) {
+    const { guard, html } = preview(false, svg);
+    const globals = guardGlobals();
+    const post = vi.fn();
+    let keydown: (event: unknown) => void = () => {};
+    runInNewContext(guard, {
+      ...globals,
+      addEventListener: (type: string, callback: typeof keydown) => {
+        if (type === 'keydown') keydown = callback;
+      },
+      parent: { postMessage: post },
+    });
+    const press = (
+      key: string,
+      options: {
+        isTrusted?: boolean;
+        target?: object;
+        handle?: (event: { defaultPrevented: boolean }) => void;
+      } = {}
+    ) => {
+      const event = Object.assign(
+        Object.create(globals.KeyboardEvent.prototype),
+        {
+          _key: key,
+          _code: `Key${key.toUpperCase()}`,
+          _ctrlKey: false,
+          _metaKey: key === 'k',
+          _altKey: false,
+          _shiftKey: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 0,
+          defaultPrevented: false,
+          isTrusted: options.isTrusted ?? true,
+          target: options.target ?? {},
+        }
+      );
+      keydown(event);
+      // The artifact's own handlers run after the guard's.
+      options.handle?.(event);
+      globals.timers.splice(0).forEach((run) => run());
+    };
+    return { press, post, globals, html };
+  }
+
+  it('reports untouched real keys with the private token, after the artifact had its turn', () => {
+    for (const svg of [false, true]) {
+      const { press, post, globals, html } = keyFrame(svg);
+      expect(globals.document.currentScript.remove).toHaveBeenCalledOnce();
+      press('g');
+      const token = html.match(/e\.data\.token === "([^"]+)"/)?.[1];
+      expect(token).toMatch(/^[0-9a-f-]{36}$/);
+      expect(post).toHaveBeenCalledExactlyOnceWith(
+        {
+          type: 'vibe:artifact:key',
+          token,
+          key: 'g',
+          code: 'KeyG',
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+        },
+        '*'
+      );
+      post.mockClear();
+      press('/', {
+        handle: (event) => {
+          event.defaultPrevented = true;
+        },
+      });
+      press('g', { isTrusted: false });
+      press('g', { target: new globals.HTMLInputElement() });
+      expect(post).not.toHaveBeenCalled();
+      press('Escape', { target: new globals.HTMLInputElement() });
+      expect(post).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('reports the key the user pressed even if artifact code redefines the getters', () => {
+    const { press, post, globals } = keyFrame();
+    Object.defineProperty(globals.KeyboardEvent.prototype, 'key', {
+      get: () => 'x',
+    });
+    press('g');
+    expect(post).toHaveBeenCalledWith(
+      expect.objectContaining({ key: 'g' }),
+      '*'
+    );
+  });
+
+  it('relays only token-bearing, bounded key reports from the inner frame', () => {
+    for (const interactive of [false, true]) {
+      const html = preview(interactive).html;
+      const relay = html.match(
+        /<script nonce="[^"]+">([\s\S]*?)<\/script>/
+      )![1];
+      const token = html.match(/e\.data\.token === "([^"]+)"/)![1];
+      let listener: (event: unknown) => void;
+      const inner = {};
+      const postMessage = vi.fn();
+      runInNewContext(relay, {
+        addEventListener: (_: string, callback: typeof listener) => {
+          listener = callback;
+        },
+        document: { querySelector: () => ({ contentWindow: inner }) },
+        parent: { postMessage },
+      });
+      const report = {
+        type: 'vibe:artifact:key',
+        token,
+        key: 'k',
+        code: 'KeyK',
+        metaKey: true,
+      };
+      for (const data of [
+        { ...report, token: undefined },
+        { ...report, token: 'forged' },
+        { ...report, key: 'k'.repeat(33) },
+        { ...report, code: 1 },
+        'vibe:artifact:escape',
+      ])
+        listener!({ source: inner, data });
+      listener!({ source: {}, data: report });
+      expect(postMessage).not.toHaveBeenCalled();
+      listener!({
+        source: inner,
+        data: { ...report, ctrlKey: 'yes', extra: 'dropped' },
+      });
+      expect(postMessage).toHaveBeenCalledExactlyOnceWith(
+        {
+          type: 'vibe:artifact:key',
+          key: 'k',
+          code: 'KeyK',
+          ctrlKey: false,
+          metaKey: true,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+        },
+        '*'
+      );
+    }
+  });
+
+  it('replays a key on the frame only for that frame', () => {
+    class FakeKeyboardEvent {
+      constructor(
+        readonly type: string,
+        init: object
+      ) {
+        Object.assign(this, init);
+      }
+    }
+    vi.stubGlobal('KeyboardEvent', FakeKeyboardEvent);
+    const contentWindow = {};
+    const frame = {
+      contentWindow,
+      dispatchEvent: vi.fn(),
+    } as unknown as HTMLIFrameElement;
+    const data = { type: 'vibe:artifact:key', key: 'Escape', code: 'Escape' };
+    const message = (source: object, value: unknown = data) =>
+      ({ source, data: value }) as MessageEvent;
+    expect(forwardArtifactKey(message({}), frame)).toBe(false);
+    expect(forwardArtifactKey(message(contentWindow), null)).toBe(false);
+    expect(
+      forwardArtifactKey(
+        message(contentWindow, { ...data, type: 'vibe:artifact:open' }),
+        frame
+      )
+    ).toBe(false);
+    expect(frame.dispatchEvent).not.toHaveBeenCalled();
+    expect(forwardArtifactKey(message(contentWindow), frame)).toBe(true);
+    expect(frame.dispatchEvent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: 'keydown',
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('artifact links', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -514,6 +784,7 @@ describe('artifact links', () => {
     const location = { hash: '' };
     class FakeElement {}
     runInNewContext(preview(false, svg).guard, {
+      ...guardGlobals(),
       addEventListener: (type: string, callback: typeof click) => {
         if (type === 'click') click = callback;
       },

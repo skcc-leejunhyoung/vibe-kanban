@@ -2,7 +2,11 @@ import { useEffect, useState, useRef } from 'react';
 import { create, useModal } from '@ebay/nice-modal-react';
 import { Dialog } from '@vibe/ui/components/KeyboardDialog';
 import { ZoomPane } from '@/shared/components/ZoomPane';
-import { dataUrl, isolatePreviewDocument } from '@/shared/lib/isolatedPreview';
+import {
+  dataUrl,
+  forwardArtifactKey,
+  isolatePreviewDocument,
+} from '@/shared/lib/isolatedPreview';
 import { defineModal } from '@/shared/lib/modals';
 
 interface MermaidDiagramProps {
@@ -101,10 +105,7 @@ function IsolatedMermaidDiagram({ chart, theme }: MermaidDiagramProps) {
         Number.isFinite(event.data.height)
       )
         setHeight(Math.max(80, Math.min(10000, event.data.height)));
-      if (event.data === 'vibe:artifact:escape')
-        frame.current?.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
-        );
+      forwardArtifactKey(event, frame.current);
     };
     window.addEventListener('message', onMessage);
     void import('mermaid/dist/mermaid.min.js?raw')

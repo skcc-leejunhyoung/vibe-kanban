@@ -19,7 +19,10 @@ import { openExternalUrl } from '@vibe/ui/lib/open-url';
 import { Switch } from '@vibe/ui/components/Switch';
 import { Dialog } from '@vibe/ui/components/KeyboardDialog';
 import { artifactsApi } from '@/shared/lib/api';
-import { openArtifactLink } from '@/shared/lib/isolatedPreview';
+import {
+  forwardArtifactKey,
+  openArtifactLink,
+} from '@/shared/lib/isolatedPreview';
 import type { ArtifactInputBridge } from '@/shared/lib/artifactInputBridge';
 import { ArtifactInputFrame } from './ArtifactInputFrame';
 import { defineModal } from '@/shared/lib/modals';
@@ -406,11 +409,9 @@ function useArtifactActions(artifact: ArtifactReference, scope: Scope) {
 export function ArtifactViewer({
   artifact,
   scope,
-  onClose,
 }: {
   artifact: ArtifactReference;
   scope: Scope;
-  onClose: () => void;
 }) {
   const { t } = useTranslation('common');
   const { theme } = useTheme();
@@ -457,9 +458,9 @@ export function ArtifactViewer({
   }, []);
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
+      if (forwardArtifactKey(event, frameRef.current)) return;
       if (event.source !== frameRef.current?.contentWindow) return;
-      if (event.data === 'vibe:artifact:escape') onClose();
-      else if (
+      if (
         event.data?.type === 'vibe:artifact:error' &&
         typeof event.data.message === 'string'
       )
@@ -469,7 +470,7 @@ export function ArtifactViewer({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [onClose]);
+  }, []);
   const { run, busy, error: actionError } = useArtifactActions(artifact, scope);
   const query = useArtifactContent(artifact, scope, mode);
   // WebKit stops an embedded PDF at page one, so those engines get the canvas
@@ -700,9 +701,7 @@ export const ArtifactPreviewDialog = defineModal<PreviewDialogProps, void>(
         fullscreen
         aria-label={artifact.name}
       >
-        {modal.visible && (
-          <ArtifactViewer artifact={artifact} scope={scope} onClose={close} />
-        )}
+        {modal.visible && <ArtifactViewer artifact={artifact} scope={scope} />}
       </Dialog>
     );
   })

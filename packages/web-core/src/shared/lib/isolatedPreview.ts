@@ -193,6 +193,131 @@ function installArtifactPinchZoom() {
 }
 
 /**
+ * Whether a key pressed in an artifact goes on to the app's shortcuts. In a
+ * field only Escape and Cmd/Ctrl shortcuts other than editing ones go; keys
+ * that act on the artifact itself (focus, activation, scrolling) go only as a
+ * Cmd/Ctrl/Alt chord. A key the artifact handled or an IME composition never
+ * goes. Serialized into the sandbox; keep it self-contained.
+ */
+export function shouldForwardArtifactKey(key: {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  editable: boolean;
+  composing: boolean;
+  defaultPrevented: boolean;
+}): boolean {
+  if (key.defaultPrevented || key.composing) return false;
+  const command = key.ctrlKey || key.metaKey;
+  if (key.editable)
+    return (
+      key.key === 'Escape' ||
+      (command && key.key.length === 1 && !/[acvxyz]/i.test(key.key))
+    );
+  return (
+    command ||
+    key.altKey ||
+    !/^(Tab|Enter| |Arrow\w+|PageUp|PageDown|Home|End)$/.test(key.key)
+  );
+}
+
+// Serialized into the sandbox. A key pressed in the artifact ends in its own
+// document, so app shortcuts never see it; this reports the ones the artifact
+// leaves alone, after its own handlers ran. The token leaves the DOM with this
+// script and the wrapper drops reports without it, so artifact code cannot
+// post keys of its own, and the key getters are captured before artifact code
+// could redefine them to rewrite a real key press.
+function installArtifactKeyForward(
+  token: string,
+  shouldForward: typeof shouldForwardArtifactKey
+) {
+  document.currentScript?.remove();
+  const shell = parent;
+  const post = shell.postMessage.bind(shell);
+  const later = setTimeout.bind(window);
+  const read = (name: string) =>
+    Function.prototype.call.bind(
+      Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, name)!.get!
+    );
+  const key = read('key');
+  const code = read('code');
+  const ctrlKey = read('ctrlKey');
+  const metaKey = read('metaKey');
+  const altKey = read('altKey');
+  const shiftKey = read('shiftKey');
+  addEventListener('keydown', (event) => {
+    if (!event.isTrusted) return;
+    const report = {
+      type: 'vibe:artifact:key',
+      token,
+      key: key(event),
+      code: code(event),
+      ctrlKey: ctrlKey(event),
+      metaKey: metaKey(event),
+      altKey: altKey(event),
+      shiftKey: shiftKey(event),
+      repeat: event.repeat,
+    };
+    const target = event.target;
+    const editable =
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        /^(TEXTAREA|SELECT)$/.test(target.tagName) ||
+        (target instanceof HTMLInputElement &&
+          !/^(button|checkbox|color|file|image|radio|range|reset|submit)$/.test(
+            target.type
+          )));
+    // Safari ends a composition before the keydown that commits it.
+    const composing = event.isComposing || event.keyCode === 229;
+    later(() => {
+      if (
+        shouldForward({
+          ...report,
+          editable,
+          composing,
+          defaultPrevented: event.defaultPrevented,
+        })
+      )
+        post(report, '*');
+    }, 0);
+  });
+}
+
+/**
+ * Replays a key the artifact reported on its frame, so app shortcuts see it
+ * as they would with the frame itself focused.
+ */
+export function forwardArtifactKey(
+  event: MessageEvent,
+  frame: HTMLIFrameElement | null
+): boolean {
+  const data = event.data;
+  if (
+    !frame ||
+    event.source !== frame.contentWindow ||
+    data?.type !== 'vibe:artifact:key' ||
+    typeof data.key !== 'string' ||
+    typeof data.code !== 'string'
+  )
+    return false;
+  frame.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: data.key,
+      code: data.code,
+      ctrlKey: data.ctrlKey === true,
+      metaKey: data.metaKey === true,
+      altKey: data.altKey === true,
+      shiftKey: data.shiftKey === true,
+      repeat: data.repeat === true,
+      bubbles: true,
+      cancelable: true,
+    })
+  );
+  return true;
+}
+
+/**
  * Opens a link the user clicked inside an isolated preview. The sandbox may
  * not open popups or navigate the app; its script reports the click instead.
  * A click in the sandbox activates this window too, and opening a window
@@ -222,13 +347,14 @@ export function isolatePreviewDocument(
       .replaceAll('"', '&quot;')
       .replaceAll('<', '&lt;');
   const nonce = crypto.randomUUID().replaceAll('-', '');
-  const escapeKey = doc.createElement('script');
-  escapeKey.setAttribute('nonce', nonce);
-  escapeKey.textContent = `addEventListener('keydown', e => { if (e.key === 'Escape') parent.postMessage('vibe:artifact:escape', '*'); }, true);
+  const keyToken = crypto.randomUUID();
+  const guard = doc.createElement('script');
+  guard.setAttribute('nonce', nonce);
+  guard.textContent = `(${installArtifactKeyForward.toString()})(${JSON.stringify(keyToken)}, ${shouldForwardArtifactKey.toString()});
 addEventListener('error', e => parent.postMessage({ type: 'vibe:artifact:error', message: String(e.message || 'Resource failed to load').slice(0, 500) }, '*'), true);
 addEventListener('unhandledrejection', () => parent.postMessage({ type: 'vibe:artifact:error', message: 'An asynchronous script or dependency failed. Use Source or development server Preview.' }, '*'));
 addEventListener('click', e => { const link = e.target instanceof Element ? e.target.closest('a') : null; const href = (link?.getAttribute('href') ?? link?.getAttribute('xlink:href') ?? '').trim(); if (!href || /^javascript:/i.test(href)) return; e.preventDefault(); if (href.startsWith('#')) { location.hash = href; return; } let url; try { url = new URL(href); } catch { return; } if (e.isTrusted && url.protocol === 'https:') parent.postMessage({ type: 'vibe:artifact:open', url: url.href }, '*'); }, true);`;
-  doc.head.prepend(escapeKey);
+  doc.head.prepend(guard);
   // Inline forms size themselves to their content and clip overflow, so only
   // previews that scroll get pinch zoom.
   if (!input) {
@@ -264,5 +390,5 @@ addEventListener('click', e => { const link = e.target instanceof Element ? e.ta
   // fractional position WebKit clips the inner frame a pixel short of this
   // wrapper, so the wrapper takes the inner canvas color whenever it is
   // opaque; otherwise that pixel shows as a hairline along the edge.
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${escape(policy)}"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%;display:block;background:var(--canvas,white)}${input && !svg ? 'html,body{overflow:clip}' : ''}</style><script nonce="${nonce}">addEventListener('message', e => { if (e.source === parent && e.data?.type === 'vibe:artifact:zoom') { const d = e.data; if ([d.deltaY, d.x, d.y].every(Number.isFinite)) document.querySelector('iframe')?.contentWindow.postMessage({ type: d.type, deltaY: d.deltaY, x: d.x, y: d.y }, '*'); return; } ${bridge} if (e.source !== document.querySelector('iframe')?.contentWindow) return; if (e.data === 'vibe:artifact:escape') parent.postMessage(e.data, '*'); else if (e.data?.type === 'vibe:artifact:error' && typeof e.data.message === 'string') parent.postMessage({ type: e.data.type, message: e.data.message.slice(0, 500) }, '*'); else if (e.data?.type === 'vibe:artifact:open' && typeof e.data.url === 'string' && e.data.url.length <= 8192 && e.data.url.startsWith('https://')) parent.postMessage({ type: e.data.type, url: e.data.url }, '*'); else if (e.data?.type === 'vibe:artifact:resize' && Number.isFinite(e.data.height)) { if (/^rgb\\(\\d{1,3}, \\d{1,3}, \\d{1,3}\\)$/.test(e.data.background)) document.documentElement.style.setProperty('--canvas', e.data.background); else document.documentElement.style.removeProperty('--canvas'); parent.postMessage({ type: e.data.type, height: Math.max(0, Math.min(10000, e.data.height)) }, '*'); } });</script><iframe title="Artifact document" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escape(inner)}"></iframe>`;
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${escape(policy)}"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%;display:block;background:var(--canvas,white)}${input && !svg ? 'html,body{overflow:clip}' : ''}</style><script nonce="${nonce}">addEventListener('message', e => { if (e.source === parent && e.data?.type === 'vibe:artifact:zoom') { const d = e.data; if ([d.deltaY, d.x, d.y].every(Number.isFinite)) document.querySelector('iframe')?.contentWindow.postMessage({ type: d.type, deltaY: d.deltaY, x: d.x, y: d.y }, '*'); return; } ${bridge} if (e.source !== document.querySelector('iframe')?.contentWindow) return; if (e.data?.type === 'vibe:artifact:key' && e.data.token === ${JSON.stringify(keyToken)} && typeof e.data.key === 'string' && e.data.key.length <= 32 && typeof e.data.code === 'string' && e.data.code.length <= 32) parent.postMessage({ type: e.data.type, key: e.data.key, code: e.data.code, ctrlKey: e.data.ctrlKey === true, metaKey: e.data.metaKey === true, altKey: e.data.altKey === true, shiftKey: e.data.shiftKey === true, repeat: e.data.repeat === true }, '*'); else if (e.data?.type === 'vibe:artifact:error' && typeof e.data.message === 'string') parent.postMessage({ type: e.data.type, message: e.data.message.slice(0, 500) }, '*'); else if (e.data?.type === 'vibe:artifact:open' && typeof e.data.url === 'string' && e.data.url.length <= 8192 && e.data.url.startsWith('https://')) parent.postMessage({ type: e.data.type, url: e.data.url }, '*'); else if (e.data?.type === 'vibe:artifact:resize' && Number.isFinite(e.data.height)) { if (/^rgb\\(\\d{1,3}, \\d{1,3}, \\d{1,3}\\)$/.test(e.data.background)) document.documentElement.style.setProperty('--canvas', e.data.background); else document.documentElement.style.removeProperty('--canvas'); parent.postMessage({ type: e.data.type, height: Math.max(0, Math.min(10000, e.data.height)) }, '*'); } });</script><iframe title="Artifact document" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escape(inner)}"></iframe>`;
 }

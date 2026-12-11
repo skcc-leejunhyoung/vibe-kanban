@@ -115,7 +115,6 @@ state.queries = {
   },
 };
 
-const onClose = vi.fn();
 const locations: [string, () => ReactNode][] = [
   [
     'chat artifact viewer (also opened from Drawer note tiles)',
@@ -128,7 +127,6 @@ const locations: [string, () => ReactNode][] = [
           sessionId: 'synthetic-session',
           hostId: null,
         },
-        onClose,
       }),
   ],
   [
@@ -167,6 +165,7 @@ const open = vi.fn(() => {
   return { opener: {} };
 });
 const inner = { postMessage: vi.fn() };
+const dispatchEvent = vi.fn();
 
 function Probe() {
   view = render();
@@ -212,8 +211,19 @@ beforeEach(() => {
   activation.isActive = true;
   state.channel = 'synthetic-channel';
   open.mockClear();
-  onClose.mockClear();
   inner.postMessage.mockClear();
+  dispatchEvent.mockClear();
+  vi.stubGlobal(
+    'KeyboardEvent',
+    class {
+      constructor(
+        readonly type: string,
+        init: object
+      ) {
+        Object.assign(this, init);
+      }
+    }
+  );
   root = createRoot(
     Object.assign(new EventTarget(), {
       nodeType: 1,
@@ -236,6 +246,7 @@ async function show(location: () => ReactNode) {
   (frame as unknown as { ref: RefObject<unknown> }).ref.current = {
     contentWindow: inner,
     clientHeight: 1000,
+    dispatchEvent,
   };
 }
 
@@ -251,7 +262,6 @@ describe.each(locations)('%s', (_, location) => {
       '_blank'
     );
     expect(findFrame(view)?.props.srcDoc).toBe(srcDoc);
-    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('ignores link reports without a click, from other frames, or for non-https URLs', async () => {
@@ -283,7 +293,6 @@ describe.each(locations)('%s', (_, location) => {
     expect(renderToStaticMarkup(view as ReactElement)).toContain(
       'Synthetic failure'
     );
-    await post('vibe:artifact:escape');
     await post({ type: 'vibe:artifact:resize', height: 321 });
     await post({
       type: 'vibe:artifact:input',
@@ -293,9 +302,7 @@ describe.each(locations)('%s', (_, location) => {
     const height = (
       findFrame(view)?.props as { style?: { height?: number } } | undefined
     )?.style?.height;
-    if (location === locations[0][1]) {
-      expect(onClose).toHaveBeenCalledOnce();
-    } else {
+    if (location !== locations[0][1]) {
       expect(height).toBe(321);
       expect(inner.postMessage).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'vibe:artifact:state' }),
@@ -303,5 +310,26 @@ describe.each(locations)('%s', (_, location) => {
       );
     }
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it('replays a key reported by its own frame for the app shortcuts', async () => {
+    await show(location);
+    const key = { type: 'vibe:artifact:key', key: 'k', code: 'KeyK' };
+    await post({ ...key, metaKey: true }, { postMessage: vi.fn() });
+    await post({ ...key, key: 1 });
+    expect(dispatchEvent).not.toHaveBeenCalled();
+    await post({ ...key, metaKey: true, shiftKey: 'yes' });
+    expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith({
+      type: 'keydown',
+      key: 'k',
+      code: 'KeyK',
+      ctrlKey: false,
+      metaKey: true,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      bubbles: true,
+      cancelable: true,
+    });
   });
 });

@@ -9,7 +9,10 @@ import type {
   ArtifactInputBridge,
   ArtifactViewState,
 } from '@/shared/lib/artifactInputBridge';
-import { openArtifactLink } from '@/shared/lib/isolatedPreview';
+import {
+  forwardArtifactKey,
+  openArtifactLink,
+} from '@/shared/lib/isolatedPreview';
 import { buildArtifactPreview } from './artifact-preview';
 
 export function DrawerArtifact({
@@ -208,6 +211,7 @@ export function DrawerArtifact({
   }, [snapshot.data, snapshot.isError, archived, postState]);
   useEffect(() => {
     const listener = (event: MessageEvent) => {
+      if (forwardArtifactKey(event, frame.current)) return;
       if (event.source !== frame.current?.contentWindow) return;
       if (
         event.data?.type === 'vibe:artifact:resize' &&

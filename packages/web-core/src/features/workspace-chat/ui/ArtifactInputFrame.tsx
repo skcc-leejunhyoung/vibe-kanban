@@ -3,7 +3,10 @@ import { useTranslation } from 'react-i18next';
 import type { ArtifactInteraction, ArtifactResponse } from 'shared/types';
 import { ApiError, artifactsApi } from '@/shared/lib/api';
 import type { ArtifactViewState } from '@/shared/lib/artifactInputBridge';
-import { openArtifactLink } from '@/shared/lib/isolatedPreview';
+import {
+  forwardArtifactKey,
+  openArtifactLink,
+} from '@/shared/lib/isolatedPreview';
 import { useArtifactAutomation } from './useArtifactAutomation';
 import {
   artifactDrafts as views,
@@ -158,6 +161,7 @@ export function ArtifactInputFrame({
   handlers.current = { submit, refresh, request: automation.request };
   useEffect(() => {
     const listener = (event: MessageEvent) => {
+      if (forwardArtifactKey(event, frame.current)) return;
       if (event.source !== frame.current?.contentWindow) return;
       if (
         event.data?.type === 'vibe:artifact:resize' &&
