@@ -136,6 +136,9 @@ class ReviewPostingPromptTests(unittest.TestCase):
         self.assertNotIn('이번 실행은 approve하지 않는다', approve)
         self.assertIn('회차당 변경 요청은 최대 1건', recovery)
         self.assertNotIn('회차당 변경 요청은 최대 1건', review)
+        # Waiting on author evidence without posting deadlocks: the author only sees GitHub (#12401-like, 12-13).
+        self.assertIn('작성자 증빙 대기도 차단 사유', review)
+        self.assertNotIn('이미 요청한 증빙을 기다리는 중이면 리뷰를 게시하지 않는다', review)
 
     def test_new_request_id_and_head_travel_with_the_prompt(self):
         prompt, _ = self.send('@review-comment', head='b' * 40, record={'current_round_id': 'request-2'})
