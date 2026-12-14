@@ -141,9 +141,19 @@ async fn main() -> Result<(), VibeKanbanError> {
     let proxy_listener = tokio::net::TcpListener::bind(format!("{host}:{proxy_port}")).await?;
     let actual_proxy_port = proxy_listener.local_addr()?.port();
 
-    if let Err(e) = write_port_file_with_proxy(actual_main_port, Some(actual_proxy_port)).await {
-        tracing::warn!("Failed to write port file: {}", e);
-    }
+    // macOS dirhelper deletes $TMPDIR files left untouched for 3 days (daily at 03:35),
+    // so rewrite the port file every hour for the `vk` CLI and launchd jobs that read it.
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            tick.tick().await;
+            if let Err(e) =
+                write_port_file_with_proxy(actual_main_port, Some(actual_proxy_port)).await
+            {
+                tracing::warn!("Failed to write port file: {}", e);
+            }
+        }
+    });
     // Spawned agents get this as VIBE_BACKEND_URL so `vk` and the MCP server
     // talk to the server that started them, whatever the port file says.
     let mut agent_addr = main_listener.local_addr()?;
