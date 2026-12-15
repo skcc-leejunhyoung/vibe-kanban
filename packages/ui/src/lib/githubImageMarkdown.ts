@@ -12,7 +12,7 @@ function getHtmlAttribute(tag: string, name: string): string | null {
   return match?.[1] ?? match?.[2] ?? match?.[3] ?? null;
 }
 
-function isGitHubAttachmentUrl(src: string): boolean {
+export function isGitHubAttachmentUrl(src: string): boolean {
   try {
     const url = new URL(src);
     return (

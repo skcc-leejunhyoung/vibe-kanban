@@ -1,12 +1,52 @@
-import { useMemo, type ComponentPropsWithoutRef } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentPropsWithoutRef,
+} from 'react';
+import { useQuery } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { openExternalUrl } from '@vibe/ui/lib/open-url';
+import { isGitHubAttachmentUrl } from '@vibe/ui/lib/githubImageMarkdown';
+import { fetchGitHubImage } from '@/shared/lib/remoteApi';
 import { cn } from '@/shared/lib/utils';
 import { MermaidDiagram } from './MermaidDiagram';
+
+/**
+ * Private-repo GitHub attachments 404 without the viewer's GitHub session, so
+ * fall back to the authenticated Vibe image proxy when the direct load fails.
+ */
+function MarkdownImage({ src, ...props }: ComponentPropsWithoutRef<'img'>) {
+  const [directLoadFailed, setDirectLoadFailed] = useState(false);
+  const proxied = useQuery({
+    queryKey: ['github-image', src],
+    queryFn: () => fetchGitHubImage(src!),
+    enabled: directLoadFailed && !!src && isGitHubAttachmentUrl(src),
+    staleTime: Infinity,
+    retry: false,
+  });
+  const [objectUrl, setObjectUrl] = useState<string>();
+  useEffect(() => {
+    if (!proxied.data) return;
+    const url = URL.createObjectURL(proxied.data);
+    setObjectUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [proxied.data]);
+
+  return (
+    <img
+      className="max-w-full rounded-sm"
+      {...props}
+      src={objectUrl ?? src}
+      alt={props.alt}
+      onError={() => setDirectLoadFailed(true)}
+    />
+  );
+}
 
 interface MarkdownPreviewProps {
   content: string;
@@ -174,7 +214,7 @@ export function MarkdownPreview({
       ),
       img: (props: ComponentPropsWithoutRef<'img'>) =>
         allowRemoteImages ? (
-          <img className="max-w-full rounded-sm" {...props} alt={props.alt} />
+          <MarkdownImage key={props.src} {...props} />
         ) : (
           <span>{props.alt}</span>
         ),
