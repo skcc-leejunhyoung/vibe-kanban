@@ -25,6 +25,7 @@ const GITHUB_USER_AGENT: &str = "VibeKanbanRemote/1.0";
 const GITHUB_USER_API_URL: &str = "https://api.github.com/user";
 const GITHUB_OAUTH_SCOPES_HEADER: &str = "x-oauth-scopes";
 const GITHUB_USER_ASSET_S3_HOST: &str = "github-production-user-asset-6210df.s3.amazonaws.com";
+const GITHUB_RAW_HOST: &str = "raw.githubusercontent.com";
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/github/image", get(get_github_image))
@@ -148,7 +149,10 @@ async fn fetch_image(url: &Url, access_token: &str) -> Result<reqwest::Response,
         let mut request = client
             .get(next_url.clone())
             .header(header::ACCEPT, "image/avif,image/webp,image/*,*/*;q=0.8");
-        if next_url.host_str() == Some("github.com") {
+        if matches!(
+            next_url.host_str(),
+            Some("github.com") | Some(GITHUB_RAW_HOST)
+        ) {
             request = request.bearer_auth(access_token);
         }
         let response = request.send().await.map_err(|error| {
@@ -230,13 +234,34 @@ fn has_private_repository_scope(headers: &HeaderMap) -> bool {
 
 fn validate_initial_url(raw_url: &str) -> Result<Url, GitHubImageError> {
     let url = Url::parse(raw_url).map_err(|_| GitHubImageError::InvalidUrl)?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("github.com")
-        || !url.path().starts_with(GITHUB_ATTACHMENT_PATH_PREFIX)
-    {
+    if url.scheme() != "https" {
         return Err(GitHubImageError::InvalidUrl);
     }
-    Ok(url)
+    match url.host_str() {
+        Some("github.com") if url.path().starts_with(GITHUB_ATTACHMENT_PATH_PREFIX) => Ok(url),
+        // Private-repository files linked from PR text (`…/blob/<ref>/<path>?raw=true`,
+        // `…/raw/<ref>/<path>`) 404 on github.com even with a token; the raw host serves them.
+        Some("github.com") => repository_file_raw_url(url.path()),
+        Some(GITHUB_RAW_HOST) if url.path_segments().is_some_and(|s| s.count() >= 4) => Ok(url),
+        _ => Err(GitHubImageError::InvalidUrl),
+    }
+}
+
+fn repository_file_raw_url(path: &str) -> Result<Url, GitHubImageError> {
+    let mut parts = path.trim_start_matches('/').splitn(4, '/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(owner), Some(repo), Some("blob" | "raw"), Some(file))
+            if !owner.is_empty()
+                && !repo.is_empty()
+                && file
+                    .split_once('/')
+                    .is_some_and(|(git_ref, path)| !git_ref.is_empty() && !path.is_empty()) =>
+        {
+            Url::parse(&format!("https://{GITHUB_RAW_HOST}/{owner}/{repo}/{file}"))
+                .map_err(|_| GitHubImageError::InvalidUrl)
+        }
+        _ => Err(GitHubImageError::InvalidUrl),
+    }
 }
 
 fn is_allowed_redirect_url(url: &Url) -> bool {
@@ -273,6 +298,36 @@ mod tests {
         assert!(validate_initial_url("http://github.com/user-attachments/assets/id").is_err());
         assert!(validate_initial_url("https://example.com/user-attachments/assets/id").is_err());
         assert!(validate_initial_url("https://github.com/example/repo").is_err());
+    }
+
+    #[test]
+    fn maps_repository_file_urls_to_the_raw_host() {
+        let resolve = |url: &str| validate_initial_url(url).map(|url| url.to_string()).ok();
+
+        assert_eq!(
+            resolve("https://github.com/acme/app/blob/assets/shots/before.png?raw=true"),
+            Some("https://raw.githubusercontent.com/acme/app/assets/shots/before.png".into())
+        );
+        assert_eq!(
+            resolve("https://github.com/acme/app/raw/feature/x/img.png"),
+            Some("https://raw.githubusercontent.com/acme/app/feature/x/img.png".into())
+        );
+        assert_eq!(
+            resolve("https://raw.githubusercontent.com/acme/app/main/img.png"),
+            Some("https://raw.githubusercontent.com/acme/app/main/img.png".into())
+        );
+    }
+
+    #[test]
+    fn rejects_non_file_repository_urls() {
+        assert!(validate_initial_url("https://github.com/acme/app/blob/main").is_err());
+        assert!(validate_initial_url("https://github.com/acme/app/blob/main/").is_err());
+        assert!(validate_initial_url("https://github.com/acme/app/tree/main/img.png").is_err());
+        assert!(validate_initial_url("https://github.com/acme/app/pull/1").is_err());
+        assert!(validate_initial_url("https://raw.githubusercontent.com/acme/app").is_err());
+        assert!(
+            validate_initial_url("http://raw.githubusercontent.com/acme/app/main/a.png").is_err()
+        );
     }
 
     #[test]

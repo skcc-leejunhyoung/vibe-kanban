@@ -11,21 +11,23 @@ import rehypeHighlight from 'rehype-highlight';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { openExternalUrl } from '@vibe/ui/lib/open-url';
-import { isGitHubAttachmentUrl } from '@vibe/ui/lib/githubImageMarkdown';
+import { isGitHubProxyImageUrl } from '@vibe/ui/lib/githubImageMarkdown';
 import { fetchGitHubImage } from '@/shared/lib/remoteApi';
 import { cn } from '@/shared/lib/utils';
 import { MermaidDiagram } from './MermaidDiagram';
 
 /**
- * Private-repo GitHub attachments 404 without the viewer's GitHub session, so
- * fall back to the authenticated Vibe image proxy when the direct load fails.
+ * Private-repo GitHub images (attachments, repository files) 404 without the
+ * viewer's GitHub session, so fall back to the authenticated Vibe image proxy
+ * when the direct load fails. A proxied image already cached (remount) is
+ * shown without retrying the failing direct URL.
  */
 function MarkdownImage({ src, ...props }: ComponentPropsWithoutRef<'img'>) {
   const [directLoadFailed, setDirectLoadFailed] = useState(false);
   const proxied = useQuery({
     queryKey: ['github-image', src],
     queryFn: () => fetchGitHubImage(src!),
-    enabled: directLoadFailed && !!src && isGitHubAttachmentUrl(src),
+    enabled: directLoadFailed && !!src && isGitHubProxyImageUrl(src),
     staleTime: Infinity,
     retry: false,
   });
@@ -41,7 +43,7 @@ function MarkdownImage({ src, ...props }: ComponentPropsWithoutRef<'img'>) {
     <img
       className="max-w-full rounded-sm"
       {...props}
-      src={objectUrl ?? src}
+      src={proxied.data ? objectUrl : src}
       alt={props.alt}
       onError={() => setDirectLoadFailed(true)}
     />
