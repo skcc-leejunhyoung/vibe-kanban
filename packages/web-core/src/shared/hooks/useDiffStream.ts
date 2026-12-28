@@ -19,33 +19,27 @@ type DiffStreamEvent = {
   entries: DiffEntries;
 };
 
-export interface UseDiffStreamOptions {
-  statsOnly?: boolean;
-}
-
 interface UseDiffStreamResult {
   diffs: Diff[];
   error: string | null;
   isInitialized: boolean;
 }
 
+/**
+ * The workspace's changed files with line counts, but WITHOUT file contents
+ * (`contentOmitted`). Every open workspace holds this stream, and both sides of
+ * every changed file can reach 100MB+ on a large branch, which gets the page
+ * killed for memory on WebKit. Read a shown file through `useFileDiff`.
+ */
 export const useDiffStream = (
   workspaceId: string | null,
-  enabled: boolean,
-  options?: UseDiffStreamOptions
+  enabled: boolean
 ): UseDiffStreamResult => {
   const hostId = useHostId();
   const endpoint = (() => {
     if (!workspaceId) return undefined;
     const apiBasePath = hostId ? `/api/host/${hostId}` : '/api';
-    const query = `${apiBasePath}/workspaces/${workspaceId}/git/diff/ws`;
-    if (typeof options?.statsOnly === 'boolean') {
-      const params = new URLSearchParams();
-      params.set('stats_only', String(options.statsOnly));
-      return `${query}?${params.toString()}`;
-    } else {
-      return query;
-    }
+    return `${apiBasePath}/workspaces/${workspaceId}/git/diff/ws?stats_only=true`;
   })();
 
   const initialData = useCallback(

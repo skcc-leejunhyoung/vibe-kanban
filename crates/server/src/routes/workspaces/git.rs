@@ -17,7 +17,7 @@ use db::models::{
     workspace_repo::WorkspaceRepo,
 };
 use deployment::Deployment;
-use git::{ConflictOp, GitCliError, GitServiceError, PullOutcome};
+use git::{Commit, ConflictOp, GitCliError, GitService, GitServiceError, PullOutcome};
 use serde::{Deserialize, Serialize};
 use services::services::{
     container::{ContainerService, lock_repo_checkout},
@@ -259,6 +259,15 @@ pub struct CommitDiffQuery {
     pub sha: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct FileDiffQuery {
+    pub repo_id: Uuid,
+    /// Path as the diff stream reports it, prefixed with the repo name.
+    pub path: String,
+    /// The entry's old path, so a rename is paired instead of read as an add.
+    pub old_path: Option<String>,
+}
+
 #[derive(Deserialize, Debug, TS)]
 pub struct ChangeTargetBranchRequest {
     pub repo_id: Uuid,
@@ -299,6 +308,7 @@ pub fn router() -> Router<DeploymentImpl> {
         .route("/status", get(get_workspace_branch_status))
         .route("/diff/ws", get(stream_diff_ws))
         .route("/diff/sse", get(stream_diff_sse))
+        .route("/diff/file", get(get_workspace_file_diff))
         .route("/commits", get(list_workspace_commits))
         .route("/commit-diff", get(get_workspace_commit_diff))
         .route("/merge", post(merge_workspace))
@@ -456,16 +466,90 @@ pub async fn get_workspace_commit_diff(
 
     let mut diffs = deployment.git().get_commit_diffs(&repo.path, &query.sha)?;
     for diff in &mut diffs {
-        if let Some(old) = diff.old_path.take() {
-            diff.old_path = Some(format!("{}/{}", repo.name, old));
-        }
-        if let Some(new) = diff.new_path.take() {
-            diff.new_path = Some(format!("{}/{}", repo.name, new));
-        }
-        diff.repo_id = Some(repo.id);
+        tag_diff_with_repo(diff, &repo);
     }
 
     Ok(ResponseJson(ApiResponse::success(diffs)))
+}
+
+/// Shape a diff like the live stream's entries: repo-name-prefixed paths and
+/// the repo id.
+fn tag_diff_with_repo(diff: &mut Diff, repo: &Repo) {
+    for path in [&mut diff.old_path, &mut diff.new_path]
+        .into_iter()
+        .flatten()
+    {
+        *path = format!("{}/{}", repo.name, path);
+    }
+    diff.repo_id = Some(repo.id);
+}
+
+/// One file of the live diff, with its contents. The web app streams the diff
+/// with `stats_only` and reads only the file on screen from here: a workspace
+/// can change a thousand files, and holding both sides of each one gets the
+/// page killed for memory on WebKit. `None` when the file no longer differs.
+#[axum::debug_handler]
+pub async fn get_workspace_file_diff(
+    Extension(workspace): Extension<Workspace>,
+    State(deployment): State<DeploymentImpl>,
+    Query(query): Query<FileDiffQuery>,
+) -> Result<ResponseJson<ApiResponse<Option<Diff>>>, ApiError> {
+    let pool = &deployment.db().pool;
+
+    let workspace_repo =
+        WorkspaceRepo::find_by_workspace_and_repo_id(pool, workspace.id, query.repo_id)
+            .await?
+            .ok_or(RepoError::NotFound)?;
+    let repo = Repo::find_by_id(pool, workspace_repo.repo_id)
+        .await?
+        .ok_or(RepoError::NotFound)?;
+
+    let container_ref = deployment
+        .container()
+        .ensure_container_exists(&workspace)
+        .await?;
+    // In-place ("quick chat") workspaces run in the repo root itself, so the
+    // worktree path IS `container_ref` rather than a per-repo subdir.
+    let worktree_path = if workspace.in_place {
+        PathBuf::from(&container_ref)
+    } else {
+        Path::new(&container_ref).join(&repo.name)
+    };
+
+    let git = deployment.git().clone();
+    let diff = tokio::task::spawn_blocking(move || -> Result<Option<Diff>, GitServiceError> {
+        let base =
+            git.get_base_commit(&repo.path, &workspace.branch, &workspace_repo.target_branch)?;
+        let mut diff = read_file_diff(&git, &worktree_path, &base, &repo.name, &query)?;
+        if let Some(diff) = &mut diff {
+            tag_diff_with_repo(diff, &repo);
+        }
+        Ok(diff)
+    })
+    .await
+    .map_err(std::io::Error::from)??;
+
+    Ok(ResponseJson(ApiResponse::success(diff)))
+}
+
+fn read_file_diff(
+    git: &GitService,
+    worktree_path: &Path,
+    base: &Commit,
+    repo_name: &str,
+    query: &FileDiffQuery,
+) -> Result<Option<Diff>, GitServiceError> {
+    let prefix = format!("{repo_name}/");
+    let in_repo = |path: &str| path.strip_prefix(&prefix).unwrap_or(path).to_string();
+    let path = in_repo(&query.path);
+    let old_path = query.old_path.as_deref().map(in_repo);
+    let mut filter = vec![path.as_str()];
+    filter.extend(old_path.as_deref().filter(|old| *old != path));
+
+    Ok(git
+        .get_diffs(worktree_path, base, Some(&filter))?
+        .into_iter()
+        .find(|diff| GitService::diff_path(diff) == path))
 }
 
 #[axum::debug_handler]
@@ -2140,4 +2224,58 @@ pub async fn continue_workspace_rebase(
     deployment.git().continue_rebase(&worktree_path)?;
 
     Ok(ResponseJson(ApiResponse::success(())))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use git::GitCli;
+    use utils::diff::DiffChangeKind;
+
+    use super::*;
+
+    #[test]
+    fn file_diff_reads_one_file_and_pairs_its_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        let git = GitService::new();
+        git.initialize_repo_with_main_branch(&root).unwrap();
+        for (key, value) in [("user.name", "t"), ("user.email", "t@example.com")] {
+            GitCli::new().git(&root, ["config", key, value]).unwrap();
+        }
+        fs::write(root.join("[id].ts"), "one\n").unwrap();
+        fs::write(root.join("other.ts"), "one\n").unwrap();
+        fs::write(root.join("old.ts"), "a\nb\nc\nd\n").unwrap();
+        git.commit(&root, "baseline").unwrap();
+        let base = git.get_head_commit(&root).unwrap();
+        fs::write(root.join("[id].ts"), "two\n").unwrap();
+        fs::write(root.join("other.ts"), "two\n").unwrap();
+        fs::rename(root.join("old.ts"), root.join("new.ts")).unwrap();
+
+        let read = |path: &str, old_path: Option<&str>| {
+            read_file_diff(
+                &git,
+                &root,
+                &base,
+                "app",
+                &FileDiffQuery {
+                    repo_id: Uuid::nil(),
+                    path: path.to_string(),
+                    old_path: old_path.map(str::to_string),
+                },
+            )
+            .unwrap()
+        };
+
+        let edited = read("app/[id].ts", Some("app/[id].ts")).unwrap();
+        assert_eq!(edited.old_content.as_deref(), Some("one\n"));
+        assert_eq!(edited.new_content.as_deref(), Some("two\n"));
+
+        let renamed = read("app/new.ts", Some("app/old.ts")).unwrap();
+        assert!(matches!(renamed.change, DiffChangeKind::Renamed));
+        assert_eq!(renamed.old_path.as_deref(), Some("old.ts"));
+
+        assert!(read("app/missing.ts", None).is_none());
+    }
 }

@@ -117,8 +117,8 @@ export function getDiffStyle(mode: DiffViewMode): 'unified' | 'split' {
   return mode;
 }
 
+/** A file too large to show inline has no line counts, so it never defers. */
 export function shouldDeferDiffLoad(diff: Diff): boolean {
-  if (diff.contentOmitted) return false;
   return (diff.additions ?? 0) + (diff.deletions ?? 0) > DEFER_DIFF_LOAD_LINES;
 }
 

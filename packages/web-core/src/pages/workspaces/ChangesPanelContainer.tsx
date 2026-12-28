@@ -47,6 +47,7 @@ import {
 } from '@/shared/lib/diffDataAdapter';
 import { DiffSide } from '@/shared/types/diff';
 import { isRealMobileDevice } from '@/shared/hooks/useIsMobile';
+import { useFileDiff } from '@/shared/hooks/useFileDiff';
 import { useOpenInEditor } from '@/shared/hooks/useOpenInEditor';
 import { useWorkspaceRepo } from '@/shared/hooks/useWorkspaceRepo';
 import { OpenInIdeButton } from '@/shared/components/OpenInIdeButton';
@@ -58,6 +59,7 @@ import { ReviewCommentRenderer } from './ReviewCommentRenderer';
 import { GitHubCommentRenderer } from './GitHubCommentRenderer';
 import { CommentWidgetLine } from './CommentWidgetLine';
 import { CommitSelector } from './CommitSelector';
+import { useSelectedCommit } from '@/shared/stores/useChangesCommitStore';
 import type { Diff } from 'shared/types';
 import {
   findDiffByPath,
@@ -302,7 +304,8 @@ function scrollToLineInDiff(fileEl: HTMLElement, lineNumber: number): boolean {
   return false;
 }
 
-const DIFF_CACHE_MAX = 200;
+// Each entry holds both sides of a file, and only one file shows at a time.
+const DIFF_CACHE_MAX = 20;
 
 class LruCache<K, V> {
   private map = new Map<K, V>();
@@ -709,6 +712,19 @@ export const ChangesPanelContainer = memo(function ChangesPanelContainer({
     [selectedKey, sortedDiffs]
   );
   const selectedDiffKey = selectedDiff ? getDiffKey(selectedDiff) : null;
+  const isLoadDeferred =
+    !!selectedDiff &&
+    shouldDeferDiffLoad(selectedDiff) &&
+    !loadedDiffKeys.has(getDiffKey(selectedDiff));
+
+  // Live entries carry stats only; a commit's diff arrives with its contents.
+  const isLiveDiff = !useSelectedCommit(workspaceId);
+  const {
+    data: fileDiff,
+    isError: isFileDiffError,
+    refetch: refetchFileDiff,
+  } = useFileDiff(workspaceId, selectedDiff, isLiveDiff && !isLoadDeferred);
+  const shownDiff = isLiveDiff ? (fileDiff ?? null) : selectedDiff;
 
   useEffect(() => {
     if (
@@ -794,7 +810,7 @@ export const ChangesPanelContainer = memo(function ChangesPanelContainer({
       setSelectedKey(diffKey);
 
       const requestId = ++lineScrollRequestRef.current;
-      if (!lineNumber || requestedDiff.contentOmitted) return;
+      if (!lineNumber) return;
 
       setLoadedDiffKeys((current) => {
         if (current.has(diffKey)) return current;
@@ -803,7 +819,9 @@ export const ChangesPanelContainer = memo(function ChangesPanelContainer({
         return next;
       });
 
-      let attemptsRemaining = 60;
+      // Frames, not time: the file is fetched first, over the relay for a
+      // remote host, before its lines exist to scroll to.
+      let attemptsRemaining = 600;
       const scrollWhenReady = () => {
         if (lineScrollRequestRef.current !== requestId) return;
         const wrapper = document.querySelector(
@@ -1075,7 +1093,25 @@ export const ChangesPanelContainer = memo(function ChangesPanelContainer({
             onKeyDown={handleDiffPanelKeyDown}
             className="flex-1 min-w-0 min-h-0 overflow-auto px-base pt-1"
           >
-            {selectedDiff?.contentOmitted && (
+            {selectedDiff && !isLoadDeferred && !shownDiff && (
+              <div className="h-full min-h-48 flex flex-col items-center justify-center gap-3 text-center px-6">
+                <p className="text-xs text-low" role="status">
+                  {isFileDiffError
+                    ? 'Could not load this diff'
+                    : 'Loading diff…'}
+                </p>
+                {isFileDiffError && (
+                  <button
+                    type="button"
+                    className="px-base py-half rounded-sm bg-brand text-white text-sm font-medium hover:bg-brand/90"
+                    onClick={() => void refetchFileDiff()}
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
+            {selectedDiff && !isLoadDeferred && shownDiff?.contentOmitted && (
               <div className="h-full min-h-48 flex flex-col items-center justify-center gap-2 text-center px-6">
                 <p className="text-sm font-medium text-high">
                   Diff is too large to display
@@ -1100,47 +1136,41 @@ export const ChangesPanelContainer = memo(function ChangesPanelContainer({
                 )}
               </div>
             )}
-            {selectedDiff &&
-              !selectedDiff.contentOmitted &&
-              shouldDeferDiffLoad(selectedDiff) &&
-              !loadedDiffKeys.has(getDiffKey(selectedDiff)) && (
-                <div className="h-full min-h-48 flex flex-col items-center justify-center gap-3 text-center px-6">
-                  <div>
-                    <p className="text-sm font-medium text-high">Large diff</p>
-                    <p className="mt-1 text-xs text-low">
-                      {(
-                        (selectedDiff.additions ?? 0) +
-                        (selectedDiff.deletions ?? 0)
-                      ).toLocaleString()}{' '}
-                      changed lines
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="px-base py-half rounded-sm bg-brand text-white text-sm font-medium hover:bg-brand/90"
-                    onClick={() => {
-                      const diffKey = getDiffKey(selectedDiff);
-                      setLoadedDiffKeys((current) => {
-                        const next = new Set(current);
-                        next.add(diffKey);
-                        return next;
-                      });
-                    }}
-                  >
-                    Load diff
-                  </button>
+            {selectedDiff && isLoadDeferred && (
+              <div className="h-full min-h-48 flex flex-col items-center justify-center gap-3 text-center px-6">
+                <div>
+                  <p className="text-sm font-medium text-high">Large diff</p>
+                  <p className="mt-1 text-xs text-low">
+                    {(
+                      (selectedDiff.additions ?? 0) +
+                      (selectedDiff.deletions ?? 0)
+                    ).toLocaleString()}{' '}
+                    changed lines
+                  </p>
                 </div>
-              )}
-            {selectedDiff &&
-              !selectedDiff.contentOmitted &&
-              (!shouldDeferDiffLoad(selectedDiff) ||
-                loadedDiffKeys.has(getDiffKey(selectedDiff))) && (
-                <DiffFileItem
-                  key={getDiffKey(selectedDiff)}
-                  diff={selectedDiff}
-                  workspaceId={workspaceId}
-                />
-              )}
+                <button
+                  type="button"
+                  className="px-base py-half rounded-sm bg-brand text-white text-sm font-medium hover:bg-brand/90"
+                  onClick={() => {
+                    const diffKey = getDiffKey(selectedDiff);
+                    setLoadedDiffKeys((current) => {
+                      const next = new Set(current);
+                      next.add(diffKey);
+                      return next;
+                    });
+                  }}
+                >
+                  Load diff
+                </button>
+              </div>
+            )}
+            {!isLoadDeferred && shownDiff && !shownDiff.contentOmitted && (
+              <DiffFileItem
+                key={getDiffKey(shownDiff)}
+                diff={shownDiff}
+                workspaceId={workspaceId}
+              />
+            )}
           </section>
         </div>
       </div>

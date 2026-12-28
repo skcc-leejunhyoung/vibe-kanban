@@ -124,18 +124,21 @@ describe('changesPanelModel', () => {
     expect(getDiffStyle('split')).toBe('split');
   });
 
-  it('defers a large available diff until the user loads it', () => {
+  it('defers a large diff until the user loads it', () => {
+    // Live entries carry line counts but no contents.
     const diff = makeDiff('repo-1', 'src/large.ts');
+    diff.contentOmitted = true;
     diff.additions = DEFER_DIFF_LOAD_LINES + 1;
     diff.deletions = 0;
 
     expect(shouldDeferDiffLoad(diff)).toBe(true);
   });
 
-  it('does not offer to load content that the backend omitted', () => {
+  it('does not offer to load a file the backend found too large', () => {
     const diff = makeDiff('repo-1', 'src/omitted.ts');
     diff.contentOmitted = true;
-    diff.additions = DEFER_DIFF_LOAD_LINES + 1;
+    diff.additions = null;
+    diff.deletions = null;
 
     expect(shouldDeferDiffLoad(diff)).toBe(false);
   });

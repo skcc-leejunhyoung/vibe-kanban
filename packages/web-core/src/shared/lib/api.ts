@@ -1110,6 +1110,24 @@ export const workspacesApi = {
     return handleApiResponse<Diff[]>(response);
   },
 
+  /** One file of the live diff with its contents; null if it no longer differs. */
+  getFileDiff: async (
+    workspaceId: string,
+    file: { repoId: string; path: string; oldPath: string | null },
+    hostId?: string | null
+  ): Promise<Diff | null> => {
+    const params = new URLSearchParams({
+      repo_id: file.repoId,
+      path: file.path,
+    });
+    if (file.oldPath) params.set('old_path', file.oldPath);
+    const response = await makeHostAwareRequest(
+      `/api/workspaces/${workspaceId}/git/diff/file?${params.toString()}`,
+      hostId
+    );
+    return handleApiResponse<Diff | null>(response);
+  },
+
   getRepos: async (
     workspaceId: string,
     hostId?: string | null
