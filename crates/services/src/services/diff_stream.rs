@@ -761,43 +761,39 @@ impl DiffStreamManager {
             _ => true,
         };
 
-        if head_changed {
-            let new_base = self
-                .recompute_base_commit(&self.current_target_branch)
-                .await;
+        // Every cycle, not just on a HEAD change: merging the branch into its
+        // target moves the merge base while the worktree's HEAD stays put.
+        let new_base = self
+            .recompute_base_commit(&self.current_target_branch)
+            .await;
 
-            match new_base {
-                Some(base) if base.as_oid() != self.current_base_commit.as_oid() => {
-                    if self.base_lookup_error_logged {
-                        tracing::info!("Base commit lookup recovered after HEAD change");
-                        self.base_lookup_error_logged = false;
-                    }
-                    self.last_head_commit = current_head;
-                    self.current_base_commit = base;
+        if new_base.is_some() && self.base_lookup_error_logged {
+            tracing::info!("Base commit lookup recovered");
+            self.base_lookup_error_logged = false;
+        }
+
+        match new_base {
+            Some(base) if base.as_oid() != self.current_base_commit.as_oid() => {
+                self.last_head_commit = current_head;
+                self.current_base_commit = base;
+                self.reset_stream().await?;
+                return Ok(());
+            }
+            Some(_) if head_changed => {
+                // Check parent BEFORE updating last_head_commit
+                let is_commit = self.is_child_of_current_head().await;
+                self.last_head_commit = current_head;
+
+                if !is_commit {
                     self.reset_stream().await?;
                     return Ok(());
                 }
-                Some(_) => {
-                    if self.base_lookup_error_logged {
-                        tracing::info!("Base commit lookup recovered after HEAD change");
-                        self.base_lookup_error_logged = false;
-                    }
-                    // Check parent BEFORE updating last_head_commit
-                    let is_commit = self.is_child_of_current_head().await;
-                    self.last_head_commit = current_head;
-
-                    if !is_commit {
-                        self.reset_stream().await?;
-                        return Ok(());
-                    }
-                }
-                None => {
-                    if !self.base_lookup_error_logged {
-                        tracing::error!(
-                            "Failed to recompute base commit after HEAD change, will keep retrying"
-                        );
-                        self.base_lookup_error_logged = true;
-                    }
+            }
+            Some(_) => {}
+            None => {
+                if !self.base_lookup_error_logged {
+                    tracing::error!("Failed to recompute base commit, will keep retrying");
+                    self.base_lookup_error_logged = true;
                 }
             }
         }
@@ -1229,6 +1225,41 @@ mod tests {
         // The run loop breaks on this, and reconcile can no longer succeed.
         assert!(manager.worktree_removed().await);
         assert!(manager.handle_reconcile().await.is_err());
+    }
+
+    /// Fast-forwarding the target onto the branch moves the merge base without
+    /// touching the worktree's HEAD, so the merged files must leave the list.
+    #[tokio::test]
+    async fn reconcile_drops_files_merged_into_the_target() {
+        let (_tmp, repo_path, worktree_path) = setup_repo_with_worktree();
+        let git_service = GitService::new();
+        let base_commit = git_service.get_head_commit(&worktree_path).unwrap();
+        std::fs::write(worktree_path.join("a.txt"), "changed\n").unwrap();
+        git(&worktree_path, &["commit", "-am", "change"]);
+
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let (tx, _rx) = mpsc::channel(DIFF_STREAM_CHANNEL_CAPACITY);
+        let args = DiffStreamArgs {
+            git_service,
+            db: DBService { pool },
+            workspace_id: Uuid::new_v4(),
+            repo_id: Uuid::new_v4(),
+            repo_path: repo_path.clone(),
+            worktree_path,
+            branch: "feature".to_string(),
+            target_branch: "main".to_string(),
+            base_commit,
+            stats_only: true,
+            path_prefix: None,
+        };
+        let mut manager = DiffStreamManager::new(args, tx);
+        manager.reset_stream().await.unwrap();
+        manager.last_head_commit = manager.resolve_head_commit().await;
+        assert!(manager.known_paths.read().unwrap().contains("a.txt"));
+
+        git(&repo_path, &["merge", "--ff-only", "feature"]);
+        manager.handle_reconcile().await.unwrap();
+        assert!(manager.known_paths.read().unwrap().is_empty());
     }
 
     /// Runs the real summaries computation for the `feature` worktree against

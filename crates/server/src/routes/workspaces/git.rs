@@ -487,7 +487,8 @@ fn tag_diff_with_repo(diff: &mut Diff, repo: &Repo) {
 /// One file of the live diff, with its contents. The web app streams the diff
 /// with `stats_only` and reads only the file on screen from here: a workspace
 /// can change a thousand files, and holding both sides of each one gets the
-/// page killed for memory on WebKit. `None` when the file no longer differs.
+/// page killed for memory on WebKit. `None` when the file no longer differs or
+/// the checkout was cleaned up.
 #[axum::debug_handler]
 pub async fn get_workspace_file_diff(
     Extension(workspace): Extension<Workspace>,
@@ -504,16 +505,18 @@ pub async fn get_workspace_file_diff(
         .await?
         .ok_or(RepoError::NotFound)?;
 
-    let container_ref = deployment
-        .container()
-        .ensure_container_exists(&workspace)
-        .await?;
+    // Not `ensure_container_exists`: the web app keeps listing the last known
+    // files after a cleanup, and clicking one must not bring the worktree back.
+    let container_ref = match &workspace.container_ref {
+        Some(dir) if workspace.in_place || !workspace.worktree_deleted => dir,
+        _ => return Ok(ResponseJson(ApiResponse::success(None))),
+    };
     // In-place ("quick chat") workspaces run in the repo root itself, so the
     // worktree path IS `container_ref` rather than a per-repo subdir.
     let worktree_path = if workspace.in_place {
-        PathBuf::from(&container_ref)
+        PathBuf::from(container_ref)
     } else {
-        Path::new(&container_ref).join(&repo.name)
+        Path::new(container_ref).join(&repo.name)
     };
 
     let git = deployment.git().clone();

@@ -1098,7 +1098,9 @@ export const ChangesPanelContainer = memo(function ChangesPanelContainer({
                 <p className="text-xs text-low" role="status">
                   {isFileDiffError
                     ? 'Could not load this diff'
-                    : 'Loading diff…'}
+                    : isLiveDiff && fileDiff === null
+                      ? 'No changes to show for this file'
+                      : 'Loading diff…'}
                 </p>
                 {isFileDiffError && (
                   <button

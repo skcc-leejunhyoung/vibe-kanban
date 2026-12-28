@@ -43,20 +43,23 @@ export function useFileDiff(
     gcTime: 60_000,
   });
 
-  const { refetch } = query;
+  const { refetch, isFetching } = query;
   const fetchedEntryRef = useRef<Diff | null>(null);
   useEffect(() => {
     if (!active || !entry) return;
     const previous = fetchedEntryRef.current;
-    fetchedEntryRef.current = entry;
     const isSameFile =
       !!previous &&
       previous.repoId === entry.repoId &&
       previous.newPath === entry.newPath &&
       previous.oldPath === entry.oldPath;
+    // A first load in flight may have read the file before this change, and
+    // refetching now would only return that same load: wait for it to finish.
+    if (isSameFile && (previous === entry || isFetching)) return;
+    fetchedEntryRef.current = entry;
     // Another file is a new query key and fetches by itself.
-    if (isSameFile && previous !== entry) void refetch();
-  }, [active, entry, refetch]);
+    if (isSameFile) void refetch();
+  }, [active, entry, isFetching, refetch]);
 
   return query;
 }
