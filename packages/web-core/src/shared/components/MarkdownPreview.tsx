@@ -26,14 +26,21 @@ function MarkdownImage({ src, ...props }: ComponentPropsWithoutRef<'img'>) {
   const [directLoadFailed, setDirectLoadFailed] = useState(false);
   const proxied = useQuery({
     queryKey: ['github-image', src],
-    queryFn: () => fetchGitHubImage(src!),
+    queryFn: async () => {
+      const image = await fetchGitHubImage(src!);
+      // Opened in its own tab, an SVG runs its scripts: with this app's origin
+      // from a blob: URL, with none from a data: URL.
+      return image.type.startsWith('image/svg')
+        ? `data:image/svg+xml,${encodeURIComponent(await image.text())}`
+        : image;
+    },
     enabled: directLoadFailed && !!src && isGitHubProxyImageUrl(src),
     staleTime: Infinity,
     retry: false,
   });
   const [objectUrl, setObjectUrl] = useState<string>();
   useEffect(() => {
-    if (!proxied.data) return;
+    if (!(proxied.data instanceof Blob)) return;
     const url = URL.createObjectURL(proxied.data);
     setObjectUrl(url);
     return () => URL.revokeObjectURL(url);
@@ -43,7 +50,7 @@ function MarkdownImage({ src, ...props }: ComponentPropsWithoutRef<'img'>) {
     <img
       className="max-w-full rounded-sm"
       {...props}
-      src={proxied.data ? objectUrl : src}
+      src={proxied.data instanceof Blob ? objectUrl : (proxied.data ?? src)}
       alt={props.alt}
       onError={() => setDirectLoadFailed(true)}
     />
