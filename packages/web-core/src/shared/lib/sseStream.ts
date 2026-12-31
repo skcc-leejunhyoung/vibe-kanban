@@ -182,6 +182,13 @@ export function openSseAsWebSocket(
   signal?: AbortSignal
 ): SseSocketLike {
   const controller = new AbortController();
+  // Not AbortSignal.any(): WebKit can garbage-collect the combined signal while
+  // the response is still streaming. The abort then never reaches fetch, and the
+  // unread stream keeps a 16KB page per chunk until Safari kills the tab.
+  if (signal?.aborted) controller.abort();
+  signal?.addEventListener('abort', () => controller.abort(), {
+    signal: controller.signal,
+  });
   let closed = false;
 
   const listeners: Record<string, Set<(ev?: unknown) => void>> = {
@@ -234,9 +241,7 @@ export function openSseAsWebSocket(
     let response: Response;
     try {
       response = await fetchImpl(url, {
-        signal: signal
-          ? AbortSignal.any([controller.signal, signal])
-          : controller.signal,
+        signal: controller.signal,
         headers: { Accept: 'text/event-stream' },
         cache: 'no-store',
       });
@@ -289,6 +294,9 @@ export function openSseAsWebSocket(
       fireError();
       fireClose({ wasClean: false });
       return;
+    } finally {
+      // Whatever ended the loop, never leave a live response unread.
+      void reader.cancel().catch(() => {});
     }
 
     if (closed) return;

@@ -289,6 +289,51 @@ describe('openSseAsWebSocket', () => {
     expect(closeEvt).toEqual({ wasClean: false });
   });
 
+  // WebKit drops an AbortSignal.any() signal once it is garbage-collected, so an
+  // abort sent through one never reaches fetch and the response streams on
+  // unread. Stand in for that with a combined signal that never aborts.
+  it.each(['close', 'signal'])(
+    'aborts the request on %s without a combined signal',
+    async (via) => {
+      const any = vi
+        .spyOn(AbortSignal, 'any')
+        .mockReturnValue(new AbortController().signal);
+      const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+      const outer = new AbortController();
+      const socket = openSseAsWebSocket(
+        '/api/x',
+        fetchMock as unknown as typeof fetch,
+        outer.signal
+      );
+      if (via === 'close') socket.close();
+      else outer.abort();
+
+      const [, init] = fetchMock.mock.calls[0] as unknown as [
+        string,
+        RequestInit,
+      ];
+      expect(init.signal?.aborted).toBe(true);
+      any.mockRestore();
+    }
+  );
+
+  it('cancels the response when a message handler throws', async () => {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start: (c) => c.enqueue(new TextEncoder().encode('event: ready\n\n')),
+      cancel,
+    });
+    const socket = openSseAsWebSocket('/api/x', (async () => ({
+      ok: true,
+      status: 200,
+      body,
+    })) as unknown as typeof fetch);
+    socket.onmessage = () => {
+      throw new Error('handler failed');
+    };
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalled());
+  });
+
   // streamJsonPatchEntries (used by useConversationHistory) subscribes through
   // addEventListener rather than the onX setters, so the adapter must deliver
   // events to that surface too — otherwise the conversation stream throws
