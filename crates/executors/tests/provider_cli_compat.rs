@@ -210,7 +210,7 @@ async fn zcode_streams_resumes_and_stops() {
 }
 
 #[tokio::test]
-#[ignore = "requires an isolated OpenCode 1.4.7 installation and model endpoint"]
+#[ignore = "requires an isolated OpenCode 1.19.6 installation and model endpoint"]
 async fn opencode_v1_profile_starts_and_continues() {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
